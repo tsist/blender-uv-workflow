@@ -5,11 +5,11 @@
 ## 源码、契约与公共入口
 
 - 公共 CLI 入口：`./blenderctl.ps1`（通过 `discover --product uv` 与 `uv describe` 实时查询当前宿主、插件版本、CLI 版本与实现 SHA256）
-- UV 契约定义：`tools/uv_workflow_addon\contract.py`
-- UV 插件核心目录：`tools/uv_workflow_addon\`
-- CLI 适配与独立重开校验：`tools/blenderctl\uv_workflow.py`、`uv_verifier.py`、`uv_batch.py`、`uv_grid_transfer.py`、`uv_saved_protection.py`
-- UV 与材质交接指南：`<PROJECT_ROOT>/docs\cli\workflows\uv-material-handoffs.md`
-- 材质高低模烘焙说明：`tools/material_workflow_addon\README.md`
+- UV 契约定义：`<PROJECT_ROOT>\tools\uv_workflow_addon\contract.py`
+- UV 插件核心目录：`<PROJECT_ROOT>\tools\uv_workflow_addon\`
+- CLI 适配与独立重开校验：`<PROJECT_ROOT>\tools\blenderctl\uv_workflow.py`、`uv_verifier.py`、`uv_batch.py`、`uv_grid_transfer.py`、`uv_saved_protection.py`
+- UV 与材质交接指南：`<PROJECT_ROOT>\docs\cli\workflows\uv-material-handoffs.md`
+- 材质高低模烘焙说明：`<PROJECT_ROOT>\tools\material_workflow_addon\README.md`
 - 跨部门工序与审看节点：`./.agents/skills\blender-work-methodology\references\departments\surfacing.md`
 
 ## 本地共享 Wiki 知识库索引
@@ -35,7 +35,7 @@
 
 ## 历史审计与实证目录（供复查溯源）
 
-下列目录位于 `work/audit/<batch>/`，保存各阶段能力验证、受控基准与反例报告：
+下列目录位于 `<PROJECT_ROOT>\runtime\audit\`，保存各阶段能力验证、受控基准与反例报告：
 
 - 公共入口与最新实证：`uv-grid-transfer-public-20261119-v001/`、`uv-micro-island-public-20261119-v001/`、`uv-software-closeout-20261117-v001/`、`self-plugin-action-map-20261120/asset-build/coverage.md`
 - 求解器、报告校验与界面验收：`uv-ui-acceptance-20261116-v001/`、`uv-report-integrity-20261116-v001/`、`uv-job-monitor-20261114-v002/`、`uv-performance-20261115-v001/`、`uv-plan-audit-20261113-v001/`

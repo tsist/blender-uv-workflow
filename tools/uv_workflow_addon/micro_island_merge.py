@@ -1,4 +1,4 @@
-"""Bounded post-unwrap merge of tiny islands into adjacent triangle charts."""
+"""Bounded post-unwrap merge of tiny islands into adjacent mesh charts."""
 import math
 
 import bpy
@@ -15,10 +15,17 @@ _POLICIES = (
 )
 
 
-def _triangle_loops(mesh):
-    if not mesh.polygons or any(poly.loop_total != 3 for poly in mesh.polygons):
-        fail("Micro-island merge requires nonempty explicit triangles", "UNSUPPORTED")
+def _face_loops(mesh):
+    arities = {poly.loop_total for poly in mesh.polygons}
+    if arities not in ({3}, {4}):
+        fail("Micro-island merge requires an all-triangle or all-quad mesh", "UNSUPPORTED")
     return np.asarray([tuple(poly.loop_indices) for poly in mesh.polygons], dtype=np.intp)
+
+
+def _tessellation(mesh):
+    mesh.calc_loop_triangles()
+    return (np.asarray([tuple(triangle.loops) for triangle in mesh.loop_triangles], dtype=np.intp),
+            np.asarray([triangle.polygon_index for triangle in mesh.loop_triangles], dtype=np.intp))
 
 
 def _signed_double_area(uv_triangles):
@@ -27,8 +34,10 @@ def _signed_double_area(uv_triangles):
     return edge_a[:, 0] * edge_b[:, 1] - edge_a[:, 1] * edge_b[:, 0]
 
 
-def _chart_areas(uv, face_loops, groups):
-    areas = np.abs(_signed_double_area(uv[face_loops].astype(np.float64))) * 0.5 * _ATLAS_WIDTH ** 2
+def _chart_areas(uv, tessellation, groups):
+    triangle_loops, owners = tessellation
+    areas = np.bincount(owners, weights=np.abs(_signed_double_area(uv[triangle_loops].astype(np.float64))))
+    areas *= 0.5 * _ATLAS_WIDTH ** 2
     return {root: float(areas[faces].sum()) for root, faces in groups.items()}
 
 
@@ -51,7 +60,7 @@ def _groups(labels):
 def island_counts(obj, layer, threshold_px2):
     """Measure the represented layout at the supported 2048 pixel budget."""
     labels, _ = core.islands(obj, layer)
-    areas = _chart_areas(core.coordinates(obj.data, layer), _triangle_loops(obj.data), _groups(labels))
+    areas = _chart_areas(core.coordinates(obj.data, layer), _tessellation(obj.data), _groups(labels))
     return _summarize(areas, threshold_px2)
 
 
@@ -161,7 +170,7 @@ def _native_union(scene, positions, triangles, seed_uv, measure):
             if len(set(labels)) != 1:
                 measure.record(method, ["multiple_components"])
                 continue
-            solved = core.coordinates(mesh, layer_name).astype(np.float64).reshape((-1, 3, 2))
+            solved = core.coordinates(mesh, layer_name).astype(np.float64).reshape(seed_uv.shape)
             candidate = measure.inspect(method, solved)
             if candidate is not None:
                 return candidate
@@ -177,9 +186,11 @@ def _edge_lengths(triangles):
 
 
 class _UnionCheck:
-    def __init__(self, seed_uv, face_indices, remaining, receipts, anchor, micro):
+    def __init__(self, seed_uv, face_indices, triangle_indices, triangle_faces, remaining, receipts, anchor, micro):
         self.seed = seed_uv.astype(np.float64)
         self.faces = face_indices
+        self.triangles = triangle_indices
+        self.triangle_faces = triangle_faces
         self.remaining = remaining
         self.receipts = receipts
         self.anchor = anchor
@@ -203,7 +214,7 @@ class _UnionCheck:
         })
 
     def inspect(self, method, uv):
-        area = _signed_double_area(uv)
+        area = _signed_double_area(uv.reshape((-1, 2))[self.triangles])
         if not np.isfinite(uv).all() or not np.isfinite(area).all() or np.any(area == 0):
             self.record(method, ["nonfinite_or_zero_area"])
             return None
@@ -212,12 +223,13 @@ class _UnionCheck:
         if reflected:
             uv[:, :, 0] = 2 * center[0] - uv[:, :, 0]
             center = uv.reshape((-1, 2)).mean(axis=0)
-        base_area = np.abs(_signed_double_area(self.seed))
-        scale = math.sqrt(float(base_area.sum() / np.abs(_signed_double_area(uv)).sum()))
+        base_area = np.abs(_signed_double_area(self.seed.reshape((-1, 2))[self.triangles]))
+        scale = math.sqrt(float(base_area.sum() / np.abs(area).sum()))
         with np.errstate(over="ignore", invalid="ignore"):
             represented = ((uv - center) * scale + center).astype(np.float32)
         candidate = represented.astype(np.float64)
-        candidate_area = _signed_double_area(candidate)
+        candidate_uv = candidate.reshape((-1, 2))[self.triangles]
+        candidate_area = _signed_double_area(candidate_uv)
         if not np.isfinite(candidate).all() or np.any(candidate_area <= 0):
             self.record(method, ["nonpositive_or_nonfinite_float32_output"], mirrored=reflected)
             return None
@@ -239,10 +251,10 @@ class _UnionCheck:
         # backend. Inspect the persisted float32 values, not the solver's
         # temporary float64 coordinates.
         overlap = metrics._overlap(
-            candidate * _ATLAS_WIDTH,
-            np.ones(len(self.faces), dtype=bool),
-            lambda i: int(self.faces[i]),
-            np.zeros(len(self.faces), dtype=np.intp),
+            candidate_uv * _ATLAS_WIDTH,
+            np.ones(len(self.triangles), dtype=bool),
+            lambda i: int(self.triangle_faces[i]),
+            np.zeros(len(self.triangles), dtype=np.intp),
             self.remaining,
             metrics._Cancel(None),
         )
@@ -270,15 +282,17 @@ def _edge_changes(edges, before, after, labels):
 def merge_micro_islands(obj, layer, *, threshold_px2=64.0, pair_budget=2_000_000, progress=None):
     """Return an unpacked, staged UV buffer and receipts. Leave the source untouched."""
     mesh = obj.data
-    face_loops = _triangle_loops(mesh)
+    face_loops = _face_loops(mesh)
+    triangle_loops, triangle_faces = _tessellation(mesh)
+    tessellation = triangle_loops, triangle_faces
     source = core.coordinates(mesh, layer)
     if not np.isfinite(source).all() or source.min() < 0 or source.max() > 1:
         fail("Micro-island merge requires finite UVs inside the 0–1 tile", "UNSUPPORTED")
-    if np.any(_signed_double_area(source[face_loops].astype(np.float64)) == 0):
+    if np.any(_signed_double_area(source[triangle_loops].astype(np.float64)) == 0):
         fail("Micro-island merge requires nonzero-area source UV triangles", "VALIDATION_FAILED")
     labels, _ = core.islands(obj, layer)
     groups = _groups(labels)
-    before = _chart_areas(source, face_loops, groups)
+    before = _chart_areas(source, tessellation, groups)
     micro = [root for root, area in before.items() if area < threshold_px2]
     staged = source.copy()
     island_labels = list(labels)
@@ -299,7 +313,11 @@ def merge_micro_islands(obj, layer, *, threshold_px2=64.0, pair_budget=2_000_000
                     roots = sorted(roots)
                     faces = sorted(list(groups[anchor]) + [face for root in roots for face in groups[root]])
                     loops = face_loops[faces]
-                    check = _UnionCheck(source[loops], faces, remaining, receipts, anchor, roots)
+                    local = {vertex_loop: i for i, vertex_loop in enumerate(loops.ravel())}
+                    selected = np.isin(triangle_faces, faces)
+                    triangles = np.asarray([[local[k] for k in corners] for corners in triangle_loops[selected]])
+                    check = _UnionCheck(source[loops], faces, triangles, triangle_faces[selected],
+                                        remaining, receipts, anchor, roots)
                     candidate = _native_union(scene, positions, loop_vertices[loops], source[loops], check)
                     remaining = check.remaining
                     if candidate is not None:
@@ -311,7 +329,7 @@ def merge_micro_islands(obj, layer, *, threshold_px2=64.0, pair_budget=2_000_000
                 joined, new_cuts = _edge_changes(edges, source, staged, island_labels)
 
     old_counts = _summarize(before, threshold_px2)
-    new_counts = _summarize(_chart_areas(staged, face_loops, _groups(island_labels)), threshold_px2)
+    new_counts = _summarize(_chart_areas(staged, tessellation, _groups(island_labels)), threshold_px2)
     status = "no_micro_islands"
     if micro:
         status = "no_groups_merged" if not touched else (

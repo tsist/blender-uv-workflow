@@ -12,7 +12,7 @@ def copy_uv(scene,objects,s,v,unit,progress):
         if o.data.users!=1:fail('Shared mesh requires an isolated working copy','UNSUPPORTED')
         source=v['source_layers'][o.name]
         if source not in o.data.uv_layers:fail('Missing source UV: '+o.name,'NOT_FOUND')
-        if inspection[o.name].get('unresolved_udim') or source in inspection[o.name]['protected_udim_layers']:
+        if 'udim' not in v and (inspection[o.name].get('unresolved_udim') or source in inspection[o.name]['protected_udim_layers']):
             fail('Existing UDIM layer is protected; choose a different layer: '+o.name+'/'+source,'UNSUPPORTED')
         if layer in o.data.uv_layers or len(o.data.uv_layers)>=8:fail('Candidate layer collision or layer limit','CONFLICT')
     before=core.protection(objects)
@@ -44,7 +44,10 @@ def copy_uv(scene,objects,s,v,unit,progress):
             'seam_plan':{o.name:[e.index for e in o.data.edges if e.use_seam] for o in objects}}
         if core.protection(objects,excluded=[layer])!=before:fail('Copy changed protected original UV data','VALIDATION_FAILED')
         s['candidates'][v['candidate']]=record;core._store(scene,s)
-        return {'status':'candidate_copied','candidate':v['candidate'],'record':record,'quality_acceptance':'requires_visual_and_purpose_review'}
+        result={'status':'candidate_copied','candidate':v['candidate'],'record':record,'quality_acceptance':'requires_visual_and_purpose_review'}
+        if 'udim' in q:
+            result['udim']=q['udim']
+        return result
     except Exception:
         for o in created:
             if layer in o.data.uv_layers:o.data.uv_layers.remove(o.data.uv_layers[layer])

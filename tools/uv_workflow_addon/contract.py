@@ -3,6 +3,8 @@ import copy
 import math
 import re
 
+UDIM_AUTHORING = ("udim_pack", "equalize_td", "auto_symmetry_stack", "rectify")
+
 class WorkflowError(Exception):
     def __init__(self, code, message):
         self.code = code
@@ -124,10 +126,10 @@ def normalize(value):
                "slim_iterations", "slim_no_flip", "constraints", "width", "height", "margin_px",
                "border_px", "pair_budget", "density_px_m", "selection", "selection_binding", "action",
                "recipe", "settings", "seam_action", "seam_suggestions", "lightmap", "source_layers",
-               "transfer", "transfer_unit_scale", "surface", "diagnostics"}
+               "transfer", "transfer_unit_scale", "surface", "diagnostics", "udim"}
     if set(v) - allowed: fail("Unknown manifest fields: " + str(sorted(set(v) - allowed)))
     if v.get("version") != "1.0": fail("version must be 1.0")
-    if v.get("operation") not in ("generate", "inspect", "adopt", "restore", "validate", "edit", "recipe", "settings", "seams", "lightmap", "copy_uv", "transfer"):
+    if v.get("operation") not in ("generate", "inspect", "adopt", "restore", "validate", "edit", "recipe", "settings", "seams", "lightmap", "copy_uv", "transfer", *UDIM_AUTHORING):
         fail("Unknown UV operation")
     for key in ("scene", "view_layer"):
         if not isinstance(v.get(key), str) or not v[key]: fail("Missing " + key)
@@ -269,8 +271,29 @@ def normalize(value):
         if not isinstance(v[key], (int, float)) or isinstance(v[key], bool) or not math.isfinite(v[key]) or v[key] < 0: fail("Invalid " + key)
     if max(v["width"], v["height"]) > 16384 or v["pair_budget"] > 10000000: fail("M1 request budget exceeded", "RESOURCE_LIMIT")
     if 2*v["border_px"] >= min(v["width"],v["height"]): fail("Border leaves no usable tile")
-    if "density_px_m" in v and (not isinstance(v["density_px_m"], (int,float)) or not math.isfinite(v["density_px_m"]) or v["density_px_m"] <= 0): fail("Invalid density target")
-    if v['operation'] in ('generate','copy_uv','transfer'):v.setdefault("constraints", {})
+    if "density_px_m" in v and (not _number(v["density_px_m"]) or v["density_px_m"] <= 0): fail("Invalid density target")
+    if v['operation'] in ('generate','copy_uv','transfer',*UDIM_AUTHORING):v.setdefault("constraints", {})
+    if 'udim' in v or v['operation'] in UDIM_AUTHORING:
+        if v['operation'] not in ('inspect','copy_uv','transfer',*UDIM_AUTHORING):
+            fail('UDIM settings require inspection, copying, transfer or UDIM authoring')
+        from .udim_contract import normalize as normalize_udim
+        v['udim']=normalize_udim(v.get('udim',{}),v['operation'],names)
+        if v['operation']=='udim_pack':
+            spec=v['udim']
+            if spec.get('equalize')=='TARGET' and 'density_px_m' not in v:
+                fail('TARGET equalization requires density_px_m')
+            if 'density_px_m' in v and (spec['scale'] or spec.get('equalize') not in (None,'TARGET')):
+                fail('Locking absolute density requires udim.scale=false and TARGET equalization')
+            if 'density_px_m' in v:
+                spec['equalize']='TARGET'
+        elif v['operation']=='equalize_td':
+            spec = v['udim']
+            if spec.get('equalize') is None:
+                spec['equalize'] = 'TARGET' if 'density_px_m' in v else 'AREA_WEIGHTED'
+            if (spec['equalize'] == 'TARGET') != ('density_px_m' in v):
+                fail('TARGET equalization requires density_px_m, and other modes use the measured density')
+        elif v['operation'] in ('rectify','auto_symmetry_stack') and 'density_px_m' in v:
+            fail('Use equalize_td to set density independently')
     if 'constraints' in v and (not isinstance(v["constraints"], dict) or set(v["constraints"]) - set(names)): fail("Constraints must name target objects")
     for name, c in v.get("constraints",{}).items():
         if not isinstance(c, dict) or set(c) - {"must_cut", "must_not_cut", "pins", "locked_faces", "source_uv"}: fail("Unknown constraint for " + name)
@@ -284,10 +307,17 @@ def normalize(value):
         fail('Selection and action fields are only valid for edit')
     if 'recipe' in v and v['operation']!='inspect':
         fail('Use operation=recipe to bind or change a purpose policy')
-    if v['operation']=='copy_uv':
+    if v['operation'] in ('copy_uv',*UDIM_AUTHORING):
         layers=v.get('source_layers')
-        if not isinstance(layers,dict) or set(layers)!=set(names) or any(not isinstance(n,str) or not n for n in layers.values()):fail('copy_uv requires an exact object-to-source-layer map')
-    elif 'source_layers' in v and v['operation']!='inspect':fail('source_layers only applies to copy_uv')
+        if not isinstance(layers,dict) or set(layers)!=set(names) or any(not isinstance(n,str) or not n for n in layers.values()):
+            fail('Operation requires an exact object-to-source-layer map')
+        if v['operation'] in UDIM_AUTHORING:
+            for name, layer in layers.items():
+                constraint = v['constraints'].setdefault(name, {})
+                if constraint.get('source_uv', layer) != layer:
+                    fail('UDIM source layer and constraint source differ: ' + name)
+                constraint['source_uv'] = layer
+    elif 'source_layers' in v and v['operation']!='inspect':fail('source_layers requires copy_uv or UDIM authoring')
     if v['operation']=='transfer':
         from .transfer_contract import normalize as normalize_transfer
         normalize_transfer(v,names)
@@ -298,7 +328,7 @@ def normalize(value):
     return v
 
 def describe():
-    return {"version": "0.8.8", "milestone": "Protected micro-island merge and packing", "operations": ["generate", "inspect", "validate", "adopt", "restore", "edit", "recipe", "copy_uv", "settings", "seams", "lightmap", "transfer"],
+    return {"version": "0.8.8", "milestone": "Protected micro-island merge and packing", "operations": ["generate", "inspect", "validate", "adopt", "restore", "edit", "recipe", "copy_uv", "settings", "seams", "lightmap", "transfer", *UDIM_AUTHORING],
             "edit_actions": ['translate','rotate','scale','mirror','align','straighten','density','pin','lock','relax','unwrap','stitch','pack','sync_pins','split','orient','stack','unstack','merge_micro_islands'],
             "merge_micro_islands": "2048×2048 unadopted static triangle candidate, one object, full exclusive atlas, no pins/seams/locks/reuse. Merge adjacent charts, pack and commit only with complete quality checks.",
             "pin_sync":"Explicit selected native pin import after validate; coordinates and native flags unchanged, locked-face anchors preserved",
@@ -334,4 +364,10 @@ def describe():
                 "optional":"policy with ISLAND_AREA_REFERENCE density; candidate required only for CANDIDATE_EXACT", "frames":"1 to 8 explicit integer frames", "modes":["VIEWPORT","RENDER"],
                 "exact_reuse":"Explicit existing complete managed candidate, matching tile/unit/geometry/mesh/UV/pins/settings. EXCLUSIVE nonempty reuse only; each actual sample must have finite exact ordered geometry/topology/UV/island identity or is unknown. No changed-topology correspondence or inherited purpose approval",
                 "execution":"Read-only saved-disk background worker. RENDER uses a capture-engine depsgraph; configured renderer equivalence, shader displacement and adaptive engine subdivision are not certified. No pixels or source save; base approval is not inherited"},
-            "not_yet_supported": ["UDIM creation", "Trim Sheet", "geometry repair", "shared mesh mutation", "arbitrary unrepresented deformation structures", "changed-topology evaluated reuse/group correspondence", "live GUI multi-frame surface sampling", "configured-renderer displacement or adaptive subdivision equivalence"]}
+            "udim_pack": "Pack new editable UVs into C1 tiles by OBJECT, MATERIAL or FACE_BUDGET, with full rectangular pixel canvases, density equalization, world-axis symmetry and optional Follow Active Quads",
+            "udim_authoring_operations": {
+                "equalize_td": "Equalize island density around the existing tile centers without packing. Use AREA_WEIGHTED, REFERENCE or TARGET with density_px_m.",
+                "auto_symmetry_stack": "Stack only unique full-island world reflections. Supply udim.symmetry, or use the X plane at zero.",
+                "rectify": "Rectify complete quad islands at the existing island centers. Supply udim.rectify object face indices or active_face records. Otherwise choose the largest world-space quad in a quad-only island.",
+                "source": "Each operation needs a new candidate ID and an exact source_layers object map. Existing UV/render channels are retained."},
+            "not_yet_supported": ["Trim Sheet", "geometry repair", "shared mesh mutation", "arbitrary unrepresented deformation structures", "changed-topology evaluated reuse/group correspondence", "live GUI multi-frame surface sampling", "configured-renderer displacement or adaptive subdivision equivalence"]}

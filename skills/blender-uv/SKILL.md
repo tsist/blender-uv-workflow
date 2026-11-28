@@ -15,7 +15,7 @@ metadata:
 
 ```powershell
 $ctl  = './blenderctl.ps1'
-$jobs = 'work/audit/<batch>/<批次名>\jobs'
+$jobs = 'work/audit/<batch>/>\jobs'
 
 & $ctl discover --product uv
 & $ctl uv describe

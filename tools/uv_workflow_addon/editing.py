@@ -112,8 +112,8 @@ def _micro_merge_draft(obj, layer, record, constraints, faces, native_seams, par
         fail('Micro-island merge requires every face of the candidate object', 'CONFLICT')
     if obj.modifiers or obj.parent or obj.animation_data or obj.constraints or mesh.shape_keys or mesh.animation_data:
         fail('Micro-island merge currently requires a standalone static mesh', 'UNSUPPORTED')
-    if any(p.loop_total != 3 for p in mesh.polygons):
-        fail('Micro-island merge requires explicit triangles', 'UNSUPPORTED')
+    if {p.loop_total for p in mesh.polygons} not in ({3}, {4}):
+        fail('Micro-island merge requires an all-triangle or all-quad mesh', 'UNSUPPORTED')
     if adopted or mesh.uv_layers[layer].active_render:
         fail('Use an unadopted, non-render candidate copy for micro-island merge', 'CONFLICT')
     if native_seams or any(constraints[key] for key in ('pins', 'fixed', 'locked_faces', 'must_cut', 'must_not_cut')):

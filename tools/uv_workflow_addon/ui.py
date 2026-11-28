@@ -1,4 +1,4 @@
-"""Small shared-core workbench; detailed edge/island edits remain in Blender."""
+"""Compact UV workbench and compatible shared-core operator entry points."""
 import json
 import math
 import uuid
@@ -6,8 +6,26 @@ import copy
 import bpy
 import bmesh
 from . import core
+from . import artist_ui
+from ._ui_kit import (
+    HUDManager,
+    IconPack,
+    SidebarDock,
+    draw_brand_header,
+    ensure_object_mode,
+    get_theme,
+    primary_button,
+    progress_card,
+    prop_column,
+    section_panel,
+    status_banner,
+)
 from .surface_ui import UVW_OT_surface_report,draw as draw_surface_report
 from .job_ui import UVW_OT_watch_job,UVW_OT_unwatch_job,draw as draw_job
+
+DOMAIN = artist_ui.DOMAIN
+THEME = get_theme(DOMAIN)
+_ICONS = IconPack(DOMAIN)
 
 _STATUS={'needs_review':'待用途与视觉审阅','pass':'通过','fail':'未通过','unknown':'检查未完成',
          'not_assigned':'未绑定用途','recipe_bound':'用途配方已绑定并检查',
@@ -32,12 +50,17 @@ def _execute(context, request):
         text=labels.get(stage,stage)
         suffix=' / '.join(str(details[k]) for k in ('object','method','action') if k in details)
         context.scene.uvw_status='正在'+text+('：'+suffix if suffix else '')
-        context.workspace.status_text_set(context.scene.uvw_status+'（同步计算；大型任务请用后台 CLI）')
+        context.workspace.status_text_set(context.scene.uvw_status)
     try:
         progress('checking' if request['operation']=='validate' else request['operation'])
         result=core.execute(request,progress=progress)
         wm.progress_update(1)
+        context.scene.uvw_status_kind='OK'
         return result
+    except Exception as exc:
+        context.scene.uvw_status=str(exc)
+        context.scene.uvw_status_kind='ERROR'
+        raise
     finally:
         wm.progress_end()
         context.workspace.status_text_set(None)
@@ -92,19 +115,21 @@ class UVW_OT_workflow(bpy.types.Operator):
     bl_idname='uvw.workflow'
     bl_label='UV 工作流'
     bl_options={'REGISTER','UNDO'}
-    operation:bpy.props.EnumProperty(items=[(k,k,'') for k in ('generate','copy_uv','validate','adopt','restore')])
+    operation:bpy.props.EnumProperty(items=[
+        ('generate','生成候选',''),('copy_uv','复制当前 UV',''),('validate','重新检查',''),
+        ('adopt','采用候选',''),('restore','恢复原编辑层',''),
+    ])
 
     def execute(self,context):
         try:
-            if context.mode!='OBJECT':
-                raise ValueError('请先回到物体模式执行候选操作，确保数据与检查记录一起撤销')
-            request=_manifest(context,self.operation)
-            if self.operation in ('generate','copy_uv'):request['candidate']='edit_'+uuid.uuid4().hex[:8]
-            result=_execute(context,request)
-            if self.operation=='generate':
-                made=[r for r in result['candidates'] if r['status']!='rejected']
-                if made:context.scene.uvw_candidate=made[0]['candidate']
-            elif self.operation=='copy_uv':context.scene.uvw_candidate=result['candidate']
+            with ensure_object_mode(context):
+                request=_manifest(context,self.operation)
+                if self.operation in ('generate','copy_uv'):request['candidate']='edit_'+uuid.uuid4().hex[:8]
+                result=_execute(context,request)
+                if self.operation=='generate':
+                    made=[r for r in result['candidates'] if r['status']!='rejected']
+                    if made:context.scene.uvw_candidate=made[0]['candidate']
+                elif self.operation=='copy_uv':context.scene.uvw_candidate=result['candidate']
             context.scene.uvw_status=_label(result['status'])
             self.report({'INFO'},context.scene.uvw_status)
             return {'FINISHED'}
@@ -145,24 +170,13 @@ class UVW_OT_constraints(bpy.types.Operator):
 
 class UVW_OT_preview(bpy.types.Operator):
     bl_idname='uvw.preview'
-    bl_label='棋盘预览'
+    bl_label='后台渲染棋盘图'
     def execute(self,context):
         try:
-            from .diagnostics import render
-            from pathlib import Path
-            path=Path(bpy.app.tempdir)/('uvw-checker-'+uuid.uuid4().hex[:8]+'.png')
-            render(context.scene,context.scene.uvw_candidate,str(path))
-            self.report({'INFO'},'棋盘图已写入 '+str(path))
-            image=bpy.data.images.load(str(path),check_existing=True)
-            area=next((a for a in context.screen.areas if a.type=='IMAGE_EDITOR'),None)
-            if area is None:
-                area=context.area
-                area.type='IMAGE_EDITOR'
-                area.ui_type='IMAGE_EDITOR'
-            area.spaces.active.image=image
-            context.scene.uvw_status='棋盘预览：'+str(path)
+            artist_ui.start_rendered_checker(context)
             return {'FINISHED'}
-        except Exception as e:self.report({'ERROR'},str(e));return {'CANCELLED'}
+        except Exception as e:
+            return artist_ui._error(self,context.scene,e)
 
 class UVW_OT_capture_edit(bpy.types.Operator):
     bl_idname='uvw.capture_edit_selection'
@@ -543,17 +557,17 @@ class UVW_OT_suggest_seams(bpy.types.Operator):
 
 class UVW_OT_lightmap(bpy.types.Operator):
     bl_idname='uvw.generate_lightmap'
-    bl_label='生成辅助 Lightmap UV2'
+    bl_label='生成光照图 UV2'
     bl_options={'REGISTER','UNDO'}
 
     def execute(self,context):
         s=context.scene
         try:
-            if context.mode!='OBJECT':raise ValueError('请回到物体模式生成 Lightmap UV2，以完整撤销')
-            request=_manifest(context,'lightmap')
-            result=_execute(context,request)
+            with ensure_object_mode(context):
+                request=_manifest(context,'lightmap')
+                result=_execute(context,request)
             lm=result['lightmap']
-            s.uvw_status=f'辅助层 {lm["layer"]} 完成：重叠{lm["overlap_pairs"]}，active_render 未变'
+            s.uvw_status=f'辅助层 {lm["layer"]} 已生成，重叠 {lm["overlap_pairs"]} 处'
             self.report({'INFO'},s.uvw_status);return {'FINISHED'}
         except Exception as e:s.uvw_status=str(e);self.report({'ERROR'},str(e));return {'CANCELLED'}
 
@@ -888,7 +902,7 @@ class UVW_OT_transfer_file(bpy.types.Operator):
 
 
 def _draw_transfer(layout,s):
-    box=layout.box();box.prop(s,'uvw_transfer_open',text='从已有UV迁移到新候选（M3）')
+    box=layout.box();box.prop(s,'uvw_transfer_open',text='从已有 UV 迁移到新候选')
     if not s.uvw_transfer_open:return
     box.label(text='物体模式记录与执行；保留旧UV，新建候选；用途配方不继承')
     box.operator('uvw.transfer_source',text='1 记录活动源对象及当前UV')
@@ -926,172 +940,299 @@ def _draw_transfer(layout,s):
     box.label(text='源或目标改变会拒绝旧绑定；导入不会重采样或自动重绑')
 
 
+def _draw_recipe(l, s, candidates):
+    recipebox=l.box();recipebox.prop(s,'uvw_recipe_open',text='用途配方（只绑定当前模型）')
+    if s.uvw_recipe_open:
+        current=candidates[s.uvw_candidate];bound=current.get('recipe')
+        if bound:
+            p=bound['policy'];b=bound['binding']
+            recipebox.label(text='已生效：'+p['name'])
+            recipebox.label(text='依据：'+p['reference'])
+            recipebox.label(text=f"拉伸 {p['stretch_p95_max']:.4g} / {p['stretch_max']:.4g}；密度 {p['density_relative_max']*100:.4g}%")
+            if current.get('settings',{}).get('mode')=='TILED':recipebox.label(text=f"图边/岛间：不适用（平铺用途）；{b['width']}×{b['height']}")
+            else:recipebox.label(text=f"图边 {p['border_px_min']:g}px / 岛间 {p['gap_px_min']:g}px；{b['width']}×{b['height']}")
+        else:recipebox.label(text='当前候选未绑定用途配方')
+        if _recipe_draft_changed(s,current):recipebox.label(text='下方为未生效草稿；点击绑定后才使用',icon='INFO')
+        recipebox.prop(s,'uvw_recipe_name',text='配方名');recipebox.prop(s,'uvw_recipe_purpose',text='用途')
+        recipebox.prop(s,'uvw_recipe_reference',text='标准依据')
+        recipebox.prop(s,'uvw_recipe_density_basis',text='密度验收依据')
+        row=recipebox.row();row.prop(s,'uvw_recipe_p95',text='95%上限');row.prop(s,'uvw_recipe_max',text='最大上限')
+        recipebox.prop(s,'uvw_recipe_density',text='岛均密度偏差%')
+        row=recipebox.row();row.enabled=current.get('settings',{}).get('mode')!='TILED'
+        row.prop(s,'uvw_recipe_border',text='图边像素');row.prop(s,'uvw_recipe_gap',text='岛间像素')
+        recipebox.operator('uvw.recipe',text='按填写标准绑定并检查')
+        row=recipebox.row();row.operator('uvw.recipe_file',text='导入').direction='IMPORT';row.operator('uvw.recipe_file',text='导出').direction='EXPORT'
+        recipebox.label(text='换模型须重新审定；数值通过不代替棋盘检查')
+
+
+def _draw_local_edit(l, context):
+    s = context.scene
+    edit=l.box();edit.label(text='局部编辑（保留未选部分）')
+    edit.prop(s,'uvw_edit_domain',text='选择范围')
+    if s.uvw_edit_action=='stitch':edit.operator('uvw.capture_stitch',text='记录接缝边两侧（活动面固定）')
+    elif s.uvw_edit_action=='orient':edit.operator('uvw.capture_direction',text='记录活动面有向边与完整岛')
+    elif s.uvw_edit_action!='stack':edit.operator('uvw.capture_edit_selection',text='记录选择并准备编辑')
+    edit.prop(s,'uvw_edit_action',text='操作')
+    kind=s.uvw_edit_action
+    if kind in ('translate','split'):edit.prop(s,'uvw_edit_delta',text='移动像素')
+    elif kind=='rotate':edit.prop(s,'uvw_edit_angle',text='角度')
+    elif kind=='scale':edit.prop(s,'uvw_edit_scale',text='比例')
+    elif kind in ('mirror','align'):edit.prop(s,'uvw_edit_axis',text='方向')
+    elif kind=='density':edit.prop(s,'uvw_edit_density',text='像素/米')
+    elif kind in ('pin','lock'):edit.prop(s,'uvw_edit_enabled',text='固定')
+    elif kind=='relax':edit.prop(s,'uvw_edit_iterations',text='放松迭代')
+    elif kind=='unwrap':
+        edit.prop(s,'uvw_edit_unwrap_method',text='重展方法')
+        if s.uvw_edit_unwrap_method=='MINIMUM_STRETCH':
+            row=edit.row(align=True);row.prop(s,'uvw_slim_iterations',text='迭代');row.prop(s,'uvw_slim_no_flip',text='防翻转')
+    elif kind=='pack':
+        edit.prop(s,'uvw_pack_rotate',text='允许旋转');edit.prop(s,'uvw_pack_scale',text='允许缩放')
+        edit.label(text='仅整岛；有固定岛请关闭缩放')
+        edit.label(text='未选岛不避障；全候选检查决定是否通过')
+        edit.label(text='长方图先使用短边内接方形区域')
+    elif kind=='stitch':
+        edit.prop(s,'uvw_stitch_limit',text='最大移动像素');edit.prop(s,'uvw_stitch_seams',text='接缝标记')
+        edit.label(text='选择接缝边；活动面不动，不移动整岛')
+    elif kind=='orient':
+        edit.prop(s,'uvw_direction_angle',text='目标角度');edit.label(text='转动完整岛，使活动面有向边达到目标角度')
+        capture=json.loads(s.get('uvw_edit_selection','{}'))
+        if capture.get('edge_loops'):edit.label(text=f'有向角点：{capture["edge_loops"][0]} → {capture["edge_loops"][1]}')
+    elif kind=='stack':_draw_stack(edit,s)
+    elif kind=='merge_micro_islands':
+        edit.prop(s,'uvw_micro_island_area',text='微岛面积阈值（px²）')
+        edit.label(text='在 UV 贴图列表选中尚未采用的候选层')
+        edit.label(text='全选面后记录选择；合并并重排，检查通过才写入')
+    elif kind=='unstack':
+        edit.prop(s,'uvw_unstack_offset',text='逐岛分离像素');edit.label(text='完整岛按排序依次乘以位移；更新复用声明')
+    if kind in ('relax','unwrap'):edit.label(text='选面或整岛；保持选区和UV岛边界')
+    if kind=='split':
+        edit.label(text='选择面区域；移动所选并切开边界')
+        edit.label(text='保留旧切口；位移不代表保证最小间距')
+    if kind=='sync_pins':
+        edit.label(text='原生固定/解固定后先重新检查，再记录选区')
+        edit.label(text='所选固定点采用当前位置；锁面与未选保持')
+    if kind=='straighten':edit.label(text='选择一条开放UV边链，保留端点')
+    edit.operator('uvw.edit_candidate',text='执行并检查')
+    edit.label(text='物体模式执行以完整撤销；Tab继续选区')
+    if context.mode=='OBJECT':edit.operator('object.editmode_toggle',text='继续原生编辑（Tab）')
+
+
+def _draw_density(layout, context, has_candidate):
+    scene = context.scene
+    col = prop_column(layout, align=True)
+    col.prop(scene, "uvw_edit_density", text="目标像素/米")
+    row = layout.row(align=True)
+    row.operator("uvw.artist_layout", text="统一密度").operation = "equalize_td"
+    row.operator("uvw.artist_layout", text="拉直四边面岛").operation = "rectify"
+    if has_candidate:
+        _, edit = section_panel(layout, "UVW_SEC_local", "局部精修", default_closed=True)
+        if edit is not None:
+            _draw_local_edit(edit, context)
+
+
+def _draw_layout(layout, scene):
+    col = prop_column(layout, align=True)
+    col.prop(scene, "uvw_udim_group_by", text="分格依据")
+    col.prop(scene, "uvw_udim_first", text="起始图格")
+    if scene.uvw_udim_group_by == "FACE_BUDGET":
+        col.prop(scene, "uvw_udim_faces", text="每格面数")
+    col.prop(scene, "uvw_layout_border", text="图边留白（像素）")
+    col.prop(scene, "uvw_layout_gap", text="岛间留白（像素）")
+    row = layout.row(align=True)
+    row.prop(scene, "uvw_pack_rotate", text="允许旋转", toggle=True)
+    row.prop(scene, "uvw_pack_scale", text="填满图格", toggle=True)
+    if not scene.uvw_pack_scale:
+        col = prop_column(layout)
+        col.prop(scene, "uvw_edit_density", text="锁定像素/米")
+    primary_button(layout, "uvw.artist_layout", "排列 UDIM",
+                   icon_value=_ICONS.action_id("udim_pack"), icon="UV").operation = "udim_pack"
+    layout.separator()
+    col = prop_column(layout, align=True)
+    col.prop(scene, "uvw_lightmap_layer", text="UV2 层名")
+    col.prop(scene, "uvw_lightmap_box_div", text="细分")
+    col.prop(scene, "uvw_lightmap_margin_div", text="留白比例")
+    layout.prop(scene, "uvw_lightmap_overwrite", text="覆盖已有同名辅助层")
+    layout.operator("uvw.generate_lightmap", text="生成独立光照图 UV2", icon="LIGHT_SUN")
+
+
+def _draw_candidate_report(layout, scene, candidates):
+    current = candidates[scene.uvw_candidate]
+    manifest = current["manifest"]
+    metrics = current["metrics"]
+    layout.label(text=f'{manifest["width"]} × {manifest["height"]} 像素 · {_label(metrics["status"])}')
+    stretch = metrics.get("anisotropy", {})
+    if stretch.get("complete"):
+        layout.label(text=f'拉伸 · 95% {stretch["area_p95"]:.3f} / 最大 {stretch["max"]:.3f}')
+    density = metrics.get("density", {})
+    if density.get("complete"):
+        layout.label(text=f'岛均密度 · {density["reference_px_per_m"]:.1f} 像素/米')
+    overlaps = metrics.get("overlap", {})
+    if overlaps.get("complete"):
+        unexpected = overlaps.get("undeclared_positive_pairs", overlaps.get("positive_pairs", 0))
+        layout.label(text=f'意外重叠 · {unexpected} 对')
+    else:
+        layout.label(text="重叠检查未完成", icon="INFO")
+    outside = metrics.get("out_of_bounds_corners")
+    if outside is not None:
+        layout.label(text=f"越界角点 · {outside}")
+    if metrics.get("udim"):
+        tiles = metrics["udim"]["tiles"]
+        layout.label(text=f"UDIM 图格 · {len(tiles)}")
+    purpose = metrics.get("purpose_checks", {})
+    layout.label(text="用途检查 · " + _label(purpose.get("status", "not_assigned")))
+    if purpose.get("violations"):
+        layout.label(text="用途超限，请核对下方配方", icon="ERROR")
+    if purpose.get("unknown"):
+        layout.label(text="存在待核对的用途条目", icon="INFO")
+    _draw_recipe(layout, scene, candidates)
+    _draw_rules(layout, scene, current, metrics)
+
+
+def _draw_reports(layout, context, saved):
+    scene = context.scene
+    candidates = saved["candidates"]
+    if candidates:
+        for candidate in candidates:
+            row = layout.row(align=True)
+            row.operator("uvw.select_candidate", text=candidate,
+                         depress=candidate == scene.uvw_candidate).candidate = candidate
+        if scene.uvw_candidate in candidates:
+            layout.operator("uvw.workflow", text="重新检查当前候选", icon="CHECKMARK").operation = "validate"
+            row = layout.row(align=True)
+            row.operator("uvw.preview", text="后台渲染棋盘图", icon="RENDER_STILL")
+            if scene.uvw_checker_file:
+                row.operator("uvw.show_checker", text="查看棋盘图", icon="IMAGE_DATA")
+            _draw_candidate_report(layout, scene, candidates)
+
+    _, diagnostics = section_panel(layout, "UVW_SEC_diagnostics", "网格与求值表面", default_closed=True)
+    if diagnostics is not None:
+        diagnostics.operator("uvw.geometry_diagnostics", text="定位网格问题", icon="VIEWZOOM")
+        draw_surface_report(diagnostics, context)
+        draw_job(diagnostics)
+
+    _, constraints = section_panel(layout, "UVW_SEC_constraints", "展开方法与接缝约束", default_closed=True)
+    if constraints is not None:
+        constraints.prop(scene, "uvw_method", text="展开方法")
+        if scene.uvw_method == "MINIMUM_STRETCH":
+            row = constraints.row(align=True)
+            row.prop(scene, "uvw_slim_iterations", text="迭代")
+            row.prop(scene, "uvw_slim_no_flip", text="防翻转")
+        constraints.operator("uvw.workflow", text="按所选方法生成候选").operation = "generate"
+        constraints.operator("uvw.workflow", text="复制当前 UV 为候选").operation = "copy_uv"
+        row = constraints.row(align=True)
+        row.prop(scene, "uvw_seam_include_boundaries", text="含边界")
+        row.prop(scene, "uvw_seam_sync_sharp", text="同步锐边")
+        constraints.prop(scene, "uvw_seam_clear_existing", text="清除先前接缝")
+        constraints.operator("uvw.suggest_seams", text="查看接缝建议数量")
+        row = constraints.row(align=True)
+        row.operator("uvw.seams", text="按角度标缝").mode = "MARK_BY_ANGLE"
+        row.operator("uvw.seams", text="从锐边标缝").mode = "MARK_FROM_SHARP"
+        constraints.label(text="选择边或面后记录约束")
+        controls = constraints.column()
+        row = controls.row(align=True)
+        row.operator("uvw.constraints", text="必须切开").kind = "must_cut"
+        row.operator("uvw.constraints", text="禁止切开").kind = "must_not_cut"
+        controls.operator("uvw.constraints", text="固定选中面的 UV").kind = "locked_faces"
+        controls.operator("uvw.constraints", text="清除对象约束").kind = "clear"
+    _draw_transfer(layout, scene)
+
+
 class UVW_PT_panel(bpy.types.Panel):
-    bl_label='UV Workflow'
-    bl_idname='UVW_PT_workflow'
-    bl_space_type='VIEW_3D'
-    bl_region_type='UI'
-    bl_category='UV Workflow'
-    def draw(self,context):
-        l=self.layout;s=context.scene
-        l.label(text='选定模型 → 新候选 → 检查 → 接续编辑')
-        draw_job(l)
-        l.operator('uvw.geometry_diagnostics',text='定位网格问题 / 建模交接',icon='VIEWZOOM')
-        draw_surface_report(l,context)
-        l.prop(s,'uvw_method',text='展开方法')
-        if s.uvw_method=='MINIMUM_STRETCH':
-            row=l.row(align=True);row.prop(s,'uvw_slim_iterations',text='迭代');row.prop(s,'uvw_slim_no_flip',text='防翻转')
-        row=l.row(align=True);row.prop(s,'uvw_width',text='宽度');row.prop(s,'uvw_height',text='高度')
-        seambox=l.box();seambox.label(text='显式接缝助手（先标缝，再按接缝展开；不隐式修改）')
-        row=seambox.row(align=True);row.prop(s,'uvw_seam_angle',text='角度°');row.prop(s,'uvw_seam_include_boundaries',text='含边界')
-        row=seambox.row(align=True);row.prop(s,'uvw_seam_sync_sharp',text='同步锐边');row.prop(s,'uvw_seam_clear_existing',text='先清除旧缝')
-        seambox.operator('uvw.suggest_seams',text='预览接缝建议数（只读）',icon='VIEWZOOM')
-        row=seambox.row(align=True)
-        row.operator('uvw.seams',text='按角度标缝').mode='MARK_BY_ANGLE'
-        row.operator('uvw.seams',text='从锐边标缝').mode='MARK_FROM_SHARP'
-        l.operator('uvw.workflow',text='生成新候选',icon='UV').operation='generate'
-        l.operator('uvw.workflow',text='复制各对象当前UV为新候选').operation='copy_uv'
-        l.label(text='复制会分配新编号，保留原层；使用上方新候选图幅')
-        lmbox=l.box();lmbox.label(text='辅助 Lightmap UV2（独立包，保留原 UV 与 active_render）')
-        lmbox.prop(s,'uvw_lightmap_layer',text='UV2层名')
-        row=lmbox.row(align=True);row.prop(s,'uvw_lightmap_box_div',text='细分');row.prop(s,'uvw_lightmap_margin_div',text='间距')
-        lmbox.prop(s,'uvw_lightmap_overwrite',text='允许覆盖已有同名非渲染层')
-        lmbox.operator('uvw.generate_lightmap',text='生成辅助 UVMap_Lightmap',icon='LIGHT_SUN')
-        _draw_transfer(l,s)
-        l.prop(s,'uvw_candidate',text='候选编号')
-        saved=core.state(s);candidates=saved['candidates']
-        adopted=saved.get('adopted')
-        for cid,rec in candidates.items():
-            box=l.box();box.operator('uvw.select_candidate',text=cid,depress=cid==s.uvw_candidate).candidate=cid
-            box.label(text='上次检查：'+_label(rec['status']))
-        if s.uvw_candidate in candidates:
-            recipe=candidates[s.uvw_candidate]['manifest']
-            l.label(text=f"候选图幅：{recipe['width']} × {recipe['height']} 像素")
-            q=candidates[s.uvw_candidate]['metrics']
-            l.label(text='完整数值检查：'+_label(q['status']))
-            l.label(text='手改后请重新检查；采用前会核对')
-            purpose=q.get('purpose_checks',{})
-            l.label(text='基础网格用途数值：'+_label(purpose.get('status','not_assigned')))
-            l.label(text='基础网格检查；最终表面见上方磁盘快照报告')
-            if purpose.get('violations'):l.label(text='用途超限：'+', '.join(purpose['violations']))
-            if purpose.get('unknown'):l.label(text='待核对：'+', '.join('模型/单位/图幅绑定已失效' if x=='binding' else x for x in purpose['unknown']))
-            recipebox=l.box();recipebox.prop(s,'uvw_recipe_open',text='用途配方（只绑定当前模型）')
-            if s.uvw_recipe_open:
-                current=candidates[s.uvw_candidate];bound=current.get('recipe')
-                if bound:
-                    p=bound['policy'];b=bound['binding']
-                    recipebox.label(text='已生效：'+p['name'])
-                    recipebox.label(text='依据：'+p['reference'])
-                    recipebox.label(text=f"拉伸 {p['stretch_p95_max']:.4g} / {p['stretch_max']:.4g}；密度 {p['density_relative_max']*100:.4g}%")
-                    if current.get('settings',{}).get('mode')=='TILED':recipebox.label(text=f"图边/岛间：不适用（平铺用途）；{b['width']}×{b['height']}")
-                    else:recipebox.label(text=f"图边 {p['border_px_min']:g}px / 岛间 {p['gap_px_min']:g}px；{b['width']}×{b['height']}")
-                else:recipebox.label(text='当前候选未绑定用途配方')
-                if _recipe_draft_changed(s,current):recipebox.label(text='下方为未生效草稿；点击绑定后才使用',icon='INFO')
-                recipebox.prop(s,'uvw_recipe_name',text='配方名');recipebox.prop(s,'uvw_recipe_purpose',text='用途')
-                recipebox.prop(s,'uvw_recipe_reference',text='标准依据')
-                recipebox.prop(s,'uvw_recipe_density_basis',text='密度验收依据')
-                row=recipebox.row();row.prop(s,'uvw_recipe_p95',text='95%上限');row.prop(s,'uvw_recipe_max',text='最大上限')
-                recipebox.prop(s,'uvw_recipe_density',text='岛均密度偏差%')
-                row=recipebox.row();row.enabled=current.get('settings',{}).get('mode')!='TILED'
-                row.prop(s,'uvw_recipe_border',text='图边像素');row.prop(s,'uvw_recipe_gap',text='岛间像素')
-                recipebox.operator('uvw.recipe',text='按填写标准绑定并检查')
-                row=recipebox.row();row.operator('uvw.recipe_file',text='导入').direction='IMPORT';row.operator('uvw.recipe_file',text='导出').direction='EXPORT'
-                recipebox.label(text='换模型须重新审定；数值通过不代替棋盘检查')
-            if q.get('anisotropy',{}).get('complete'):
-                a=q['anisotropy'];l.label(text=f"格子长短轴比：95% {a['area_p95']:.3f} / 最大 {a['max']:.3f}")
-            density=q.get('density',{})
-            if density.get('complete'):
-                l.label(text=f"原始岛均密度：{density['reference_px_per_m']:.3f} px/m；偏差 {density['relative_max_deviation']*100:.3f}%")
-            configured=density.get('configured')
-            if configured:
-                delta=configured.get('relative_max_deviation')
-                l.label(text='指定密度目标偏差：'+(f'{delta*100:.3f}%' if delta is not None else '检查未完成'))
-            basis=purpose.get('density_basis')
-            if basis:l.label(text='用途密度依据：'+('按指定密度' if basis=='CONFIGURED_TARGETS' else '按岛均匀'))
-            overlap=q.get('overlap',{})
-            l.label(text=f'原始重叠对：{overlap.get("raw_positive_pairs",overlap.get("positive_pairs","未知"))}')
-            l.label(text=f'声明复用：{overlap.get("declared_positive_pairs",0)}；意外重叠：{overlap.get("undeclared_positive_pairs",overlap.get("positive_pairs","未知"))}')
-            if not overlap.get('complete',False):l.label(text='重叠检查未完成；当前计数不能视为无重叠',icon='INFO')
-            if q.get('usage_policy',{}).get('mode')=='TILED':l.label(text='平铺用途：图边与岛间间距不适用（原始边界只作诊断）')
-            _draw_rules(l,s,candidates[s.uvw_candidate],q)
-            row=l.row();col=row.row();col.enabled=not adopted and q.get('status')=='pass'
-            col.operator('uvw.workflow',text='采用以编辑').operation='adopt'
-            col=row.row();col.enabled=bool(adopted and adopted['candidate']==s.uvw_candidate)
-            col.operator('uvw.workflow',text='恢复').operation='restore'
-            if adopted:l.label(text='正在编辑：'+adopted['candidate'])
-            l.operator('uvw.workflow',text='手改后重新检查',icon='CHECKMARK').operation='validate'
-            l.operator('uvw.preview',text='渲染当前视口求值棋盘',icon='RENDER_STILL')
-            edit=l.box();edit.label(text='局部编辑（保留未选部分）')
-            edit.prop(s,'uvw_edit_domain',text='选择范围')
-            if s.uvw_edit_action=='stitch':edit.operator('uvw.capture_stitch',text='记录接缝边两侧（活动面固定）')
-            elif s.uvw_edit_action=='orient':edit.operator('uvw.capture_direction',text='记录活动面有向边与完整岛')
-            elif s.uvw_edit_action!='stack':edit.operator('uvw.capture_edit_selection',text='记录选择并准备编辑')
-            edit.prop(s,'uvw_edit_action',text='操作')
-            kind=s.uvw_edit_action
-            if kind in ('translate','split'):edit.prop(s,'uvw_edit_delta',text='移动像素')
-            elif kind=='rotate':edit.prop(s,'uvw_edit_angle',text='角度')
-            elif kind=='scale':edit.prop(s,'uvw_edit_scale',text='比例')
-            elif kind in ('mirror','align'):edit.prop(s,'uvw_edit_axis',text='方向')
-            elif kind=='density':edit.prop(s,'uvw_edit_density',text='像素/米')
-            elif kind in ('pin','lock'):edit.prop(s,'uvw_edit_enabled',text='固定')
-            elif kind=='relax':edit.prop(s,'uvw_edit_iterations',text='放松迭代')
-            elif kind=='unwrap':
-                edit.prop(s,'uvw_edit_unwrap_method',text='重展方法')
-                if s.uvw_edit_unwrap_method=='MINIMUM_STRETCH':
-                    row=edit.row(align=True);row.prop(s,'uvw_slim_iterations',text='迭代');row.prop(s,'uvw_slim_no_flip',text='防翻转')
-            elif kind=='pack':
-                edit.prop(s,'uvw_pack_rotate',text='允许旋转');edit.prop(s,'uvw_pack_scale',text='允许缩放')
-                edit.label(text='仅整岛；有固定岛请关闭缩放')
-                edit.label(text='未选岛不避障；全候选检查决定是否通过')
-                edit.label(text='长方图先使用短边内接方形区域')
-            elif kind=='stitch':
-                edit.prop(s,'uvw_stitch_limit',text='最大移动像素');edit.prop(s,'uvw_stitch_seams',text='接缝标记')
-                edit.label(text='选择接缝边；活动面不动，不移动整岛')
-            elif kind=='orient':
-                edit.prop(s,'uvw_direction_angle',text='目标角度');edit.label(text='转动完整岛，使活动面有向边达到目标角度')
-                capture=json.loads(s.get('uvw_edit_selection','{}'))
-                if capture.get('edge_loops'):edit.label(text=f'有向角点：{capture["edge_loops"][0]} → {capture["edge_loops"][1]}')
-            elif kind=='stack':_draw_stack(edit,s)
-            elif kind=='merge_micro_islands':
-                edit.prop(s,'uvw_micro_island_area',text='微岛面积阈值（px²）')
-                edit.label(text='在 UV 贴图列表选中尚未采用的候选层')
-                edit.label(text='全选面后记录选择；合并并重排，检查通过才写入')
-            elif kind=='unstack':
-                edit.prop(s,'uvw_unstack_offset',text='逐岛分离像素');edit.label(text='完整岛按排序依次乘以位移；更新复用声明')
-            if kind in ('relax','unwrap'):edit.label(text='选面或整岛；保持选区和UV岛边界')
-            if kind=='split':
-                edit.label(text='选择面区域；移动所选并切开边界')
-                edit.label(text='保留旧切口；位移不代表保证最小间距')
-            if kind=='sync_pins':
-                edit.label(text='原生固定/解固定后先重新检查，再记录选区')
-                edit.label(text='所选固定点采用当前位置；锁面与未选保持')
-            if kind=='straighten':edit.label(text='选择一条开放UV边链，保留端点')
-            edit.operator('uvw.edit_candidate',text='执行并检查')
-            edit.label(text='物体模式执行以完整撤销；Tab继续选区')
-            if context.mode=='OBJECT':edit.operator('object.editmode_toggle',text='继续原生编辑（Tab）')
-        box=l.box();box.label(text='新建候选约束（活动对象）')
-        box.label(text='仅下次生成使用；不修改当前候选')
-        box.label(text='编辑模式选区 → Tab → 记录约束')
-        if context.mode=='EDIT_MESH':box.operator('object.editmode_toggle',text='准备记录约束（Tab）')
-        controls=box.column();controls.enabled=context.mode=='OBJECT'
-        row=controls.row();row.operator('uvw.constraints',text='必须切开').kind='must_cut';row.operator('uvw.constraints',text='禁止切开').kind='must_not_cut'
-        controls.operator('uvw.constraints',text='固定选中面的 UV').kind='locked_faces'
-        controls.operator('uvw.constraints',text='清除对象约束').kind='clear'
-        box.label(text='当前候选请用上方固定、锁定或同步')
-        if s.uvw_status:l.label(text=s.uvw_status[:90])
+    bl_label = ""
+    bl_idname = "UVW_PT_workflow"
+    bl_space_type = THEME.editor_space
+    bl_region_type = "UI"
+    bl_category = THEME.tab_label
+    bl_options = {"HEADER_LAYOUT_EXPAND"}
+
+    def draw_header(self, context):
+        draw_brand_header(self.layout, DOMAIN, _ICONS, fallback_icon="UV")
+
+    def draw(self, context):
+        layout = self.layout
+        scene = context.scene
+        saved = core.state(scene)
+        current = saved["candidates"].get(scene.uvw_candidate)
+        adopted = saved.get("adopted")
+        meshes = [obj for obj in context.selected_objects if obj.type == "MESH"]
+        previewing = any(artist_ui.checker_modifier(obj) for obj in meshes)
+
+        if artist_ui.RUNNER.running:
+            runner = artist_ui.RUNNER
+            progress_card(layout, DOMAIN, _ICONS, text=runner.detail or runner.label,
+                          factor=runner.progress, cancel_operator="uvw.cancel_checker")
+
+        row = layout.row(align=True)
+        row.prop(scene, "uvw_quick_seams", expand=True)
+        if scene.uvw_quick_seams == "ANGLE":
+            layout.prop(scene, "uvw_seam_angle", text="接缝角度")
+        row = layout.row(align=True)
+        row.prop(scene, "uvw_width", text="宽度")
+        row.prop(scene, "uvw_height", text="高度")
+        primary_button(layout, "uvw.quick_unwrap", "自动标缝并展开",
+                       icon_value=_ICONS.action_id("unwrap_seam"), icon="UV",
+                       enabled=bool(meshes) and not previewing)
+        primary_button(layout, "uvw.toggle_checker", "关闭棋盘" if previewing else "预览棋盘",
+                       icon_value=_ICONS.action_id("checker_preview"), icon="SHADING_TEXTURE",
+                       scale_y=1.05, enabled=bool(meshes), depress=previewing)
+
+        if current:
+            layout.label(text=f'当前候选 · {current["layer"]}', icon="GROUP_UVS")
+            row = layout.row(align=True)
+            use = row.row(align=True)
+            use.enabled = not adopted and not previewing and current["metrics"]["status"] == "pass"
+            use.operator("uvw.workflow", text="采用候选", icon="CHECKMARK").operation = "adopt"
+            restore = row.row(align=True)
+            restore.enabled = bool(adopted and adopted["candidate"] == scene.uvw_candidate) and not previewing
+            restore.operator("uvw.workflow", text="恢复原层", icon="LOOP_BACK").operation = "restore"
+
+        _, density = section_panel(layout, "UVW_SEC_density", "纹素密度与拉直",
+                                   icon_value=_ICONS.action_id("texel_rectify"), default_closed=True)
+        if density is not None:
+            _draw_density(density, context, current is not None)
+        _, packing = section_panel(layout, "UVW_SEC_packing", "UDIM 排布与光照图",
+                                   icon_value=_ICONS.action_id("udim_pack"), default_closed=True)
+        if packing is not None:
+            _draw_layout(packing, scene)
+        _, reports = section_panel(layout, "UVW_SEC_reports", "体检、约束与迁移",
+                                   icon="VIEWZOOM", default_closed=True)
+        if reports is not None:
+            _draw_reports(reports, context, saved)
+
+        if scene.uvw_status:
+            status_banner(layout, context, scene.uvw_status,
+                          kind=scene.uvw_status_kind, icon_pack=_ICONS)
+
 
 CLASSES=(UVW_OT_geometry_diagnostics,UVW_OT_surface_report,UVW_OT_watch_job,UVW_OT_unwatch_job,UVW_OT_workflow,UVW_OT_select,UVW_OT_constraints,UVW_OT_preview,UVW_OT_capture_edit,UVW_OT_edit,
          UVW_OT_capture_stitch,UVW_OT_capture_direction,UVW_OT_stack_reference,UVW_OT_stack_moving,
          UVW_OT_seams,UVW_OT_suggest_seams,UVW_OT_lightmap,UVW_OT_settings,UVW_OT_settings_file,UVW_OT_recipe,UVW_OT_recipe_file,
-         UVW_OT_transfer_source,UVW_OT_transfer_prepare,UVW_OT_transfer_execute,UVW_OT_transfer_file,UVW_PT_panel)
+         UVW_OT_transfer_source,UVW_OT_transfer_prepare,UVW_OT_transfer_execute,UVW_OT_transfer_file,
+         *artist_ui.CLASSES,UVW_PT_panel)
 
 def register():
+    _ICONS.register()
     for c in CLASSES:bpy.utils.register_class(c)
     bpy.types.Scene.uvw_method=bpy.props.EnumProperty(items=[('SMART','智能投影','无硬接缝约束'),('SMART_ABF','自动接缝＋角度优化','有限候选，独立检查'),('SMART_REPAIR','投影＋边界折叠修复','三角面；自动局部切缝，仅修支持的边界扇，不支持固定UV或硬接缝约束'),('ANGLE_BASED','角度展开','保留接缝约束'),('CONFORMAL','共形展开','保留接缝约束'),('MINIMUM_STRETCH','最小拉伸 (SLIM)','防翻转最小拉伸展开（保留接缝约束）')])
     bpy.types.Scene.uvw_candidate=bpy.props.StringProperty(name='候选编号',default='',update=_load_recipe_fields)
     bpy.types.Scene.uvw_width=bpy.props.IntProperty(name='新候选宽度',default=2048,min=1,max=16384)
     bpy.types.Scene.uvw_height=bpy.props.IntProperty(name='新候选高度',default=2048,min=1,max=16384)
     bpy.types.Scene.uvw_status=bpy.props.StringProperty(name='状态',default='')
+    bpy.types.Scene.uvw_status_kind = bpy.props.StringProperty(default="INFO", options={"SKIP_SAVE"})
+    bpy.types.Scene.uvw_checker_file = bpy.props.StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
+    bpy.types.Scene.uvw_quick_seams = bpy.props.EnumProperty(items=(
+        ("ANGLE", "按角度", "在曲面转折处添加候选接缝"),
+        ("SHARP", "按锐边", "从已有锐边生成候选接缝"),
+    ))
+    bpy.types.Scene.uvw_layout_border = bpy.props.FloatProperty(default=8.0, min=0.0)
+    bpy.types.Scene.uvw_layout_gap = bpy.props.FloatProperty(default=16.0, min=0.0)
+    bpy.types.Scene.uvw_udim_first = bpy.props.IntProperty(default=1001, min=1001, max=1099)
+    bpy.types.Scene.uvw_udim_faces = bpy.props.IntProperty(default=2000, min=1)
+    bpy.types.Scene.uvw_udim_group_by = bpy.props.EnumProperty(items=(
+        ("OBJECT", "按物体", "每个物体一个图格"),
+        ("MATERIAL", "按材质", "每种材质一个图格"),
+        ("FACE_BUDGET", "按面数", "按每格面数上限分配完整 UV 岛"),
+    ))
     bpy.types.Scene.uvw_edit_domain=bpy.props.EnumProperty(items=[('ISLANDS','面所在的完整岛','以选择的面定位完整UV岛'),('FACES','仅选中的面','其他面UV保持'),('LOOPS','仅选中的UV点','其他角点保持')])
     bpy.types.Scene.uvw_edit_action=bpy.props.EnumProperty(items=[(k,label,'') for k,label in [('translate','平移'),('rotate','旋转'),('scale','缩放'),('mirror','镜像'),('align','对齐'),('straighten','拉直边链'),('density','匹配密度'),('pin','固定/释放UV点'),('lock','锁定/释放区域'),('relax','局部放松'),('unwrap','固定边界重展'),('stitch','成对缝合'),('pack','整岛排布'),('sync_pins','同步所选原生固定点'),('split','切分所选面并移动'),('orient','有向边整岛转向'),('stack','显式配对复用'),('unstack','解除复用并分离'),('merge_micro_islands','合并微岛并排布')]])
     bpy.types.Scene.uvw_edit_delta=bpy.props.FloatVectorProperty(size=2,default=(0,0))
@@ -1108,8 +1249,8 @@ def register():
     bpy.types.Scene.uvw_seam_include_boundaries=bpy.props.BoolProperty(name='包含边界边',default=True)
     bpy.types.Scene.uvw_seam_sync_sharp=bpy.props.BoolProperty(name='同步标记锐边',default=False)
     bpy.types.Scene.uvw_seam_clear_existing=bpy.props.BoolProperty(name='先清除旧接缝',default=False)
-    bpy.types.Scene.uvw_lightmap_layer=bpy.props.StringProperty(name='Lightmap UV层',default='UVMap_Lightmap')
-    bpy.types.Scene.uvw_lightmap_box_div=bpy.props.IntProperty(name='Box细分',default=12,min=1,max=48)
+    bpy.types.Scene.uvw_lightmap_layer=bpy.props.StringProperty(name='光照图 UV 层',default='UVMap_Lightmap')
+    bpy.types.Scene.uvw_lightmap_box_div=bpy.props.IntProperty(name='投影细分',default=12,min=1,max=48)
     bpy.types.Scene.uvw_lightmap_margin_div=bpy.props.FloatProperty(name='间距比例',default=0.1,min=0.005,max=0.5)
     bpy.types.Scene.uvw_lightmap_overwrite=bpy.props.BoolProperty(name='覆盖同名层',default=False)
     bpy.types.Scene.uvw_pack_rotate=bpy.props.BoolProperty(default=True)
@@ -1146,11 +1287,21 @@ def register():
     bpy.types.Scene.uvw_transfer_normal=bpy.props.FloatProperty(default=5,min=0,max=30)
     bpy.types.Scene.uvw_transfer_uv_tolerance=bpy.props.FloatProperty(default=.01,min=.000001,max=1,precision=6)
     bpy.types.Scene.uvw_transfer_budget=bpy.props.IntProperty(default=2000000,min=1,max=10000000)
+    bpy.app.handlers.load_pre.append(artist_ui.reset_preview_runtime)
+    SidebarDock.register_plugin(DOMAIN, _ICONS.icons_dir)
 
 def unregister():
     from .job_ui import clear
     clear()
+    artist_ui.reset_preview_runtime(None)
+    if artist_ui.reset_preview_runtime in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(artist_ui.reset_preview_runtime)
+    SidebarDock.unregister_plugin(DOMAIN)
+    HUDManager.clear(DOMAIN)
+    _ICONS.unregister()
     for name in ('uvw_method','uvw_candidate','uvw_width','uvw_height','uvw_status','uvw_edit_domain','uvw_edit_action','uvw_edit_delta',
+                 'uvw_status_kind','uvw_checker_file','uvw_quick_seams','uvw_layout_border','uvw_layout_gap',
+                 'uvw_udim_first','uvw_udim_faces','uvw_udim_group_by',
                  'uvw_edit_angle','uvw_edit_scale','uvw_edit_axis','uvw_edit_density','uvw_edit_enabled',
                  'uvw_edit_iterations','uvw_edit_unwrap_method','uvw_slim_iterations','uvw_slim_no_flip',
                  'uvw_seam_angle','uvw_seam_include_boundaries','uvw_seam_sync_sharp','uvw_seam_clear_existing',

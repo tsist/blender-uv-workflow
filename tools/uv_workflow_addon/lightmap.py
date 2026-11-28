@@ -49,10 +49,11 @@ def generate_lightmap(scene, objects, s, v, unit, progress):
             fail("Not enough UV layer slots for lightmap: " + obj.name, "RESOURCE_LIMIT")
 
     consumers = inspect_objects(objects)
+    primary_udim = {obj.name: consumers[obj.name]["protected_udim_layers"] for obj in objects}
     for obj in objects:
-        info = consumers[obj.name]
-        if layer_name in info.get("protected_udim_layers", ()):
-            fail("Target layer is bound to a UDIM consumer: " + obj.name + "/" + layer_name, "UNSUPPORTED")
+        if layer_name in primary_udim[obj.name]:
+            fail("Choose a separate lightmap layer to preserve the existing UDIM binding: " +
+                 obj.name + "/" + layer_name, "CONFLICT")
 
     core._check_geometry(objects, unit)
 
@@ -163,6 +164,7 @@ def generate_lightmap(scene, objects, s, v, unit, progress):
                 "metrics_status": q["status"],
                 "render_bindings": {o.name: backups[o.name]["render"] for o in objects},
                 "active_layers": {o.name: backups[o.name]["active"] for o in objects},
+                "preserved_udim_layers": primary_udim,
             },
             "metrics": q,
             "quality_acceptance": "auxiliary_lightmap_requires_bake_review",

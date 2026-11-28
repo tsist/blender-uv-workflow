@@ -105,7 +105,7 @@ def execute(scene, objects, state, v, unit, progress):
         for name, uv in [(source.name, row['source_uv']),
                          (obj.name, v['constraints'].get(obj.name, {}).get('source_uv') or row['target_binding']['active_uv'])]:
             result = consumers[name]
-            if result.get('unresolved_udim') or uv in result['protected_udim_layers']:
+            if 'udim' not in v and (result.get('unresolved_udim') or uv in result['protected_udim_layers']):
                 fail('Existing or unresolved UDIM layer is protected during transfer: ' + name, 'UNSUPPORTED')
     core._check_geometry(all_objects, unit)
     before = core.protection(all_objects)
@@ -175,9 +175,12 @@ def execute(scene, objects, state, v, unit, progress):
                   'status': 'needs_review' if q['status'] == 'pass' else q['status']}
         state['candidates'][v['candidate']] = record
         core._store(scene, state)
-        return {'status': 'candidate_transferred', 'candidate': v['candidate'], 'record': record,
+        result = {'status': 'candidate_transferred', 'candidate': v['candidate'], 'record': record,
                 'read_only_sources': readonly,
                 'quality_acceptance': 'requires_target_purpose_and_visual_review'}
+        if 'udim' in q:
+            result['udim'] = q['udim']
+        return result
     except Exception:
         for obj in reversed(created):
             if layer in obj.data.uv_layers:

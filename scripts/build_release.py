@@ -28,10 +28,10 @@ def main():
     args = parser.parse_args()
     manifest = tomllib.loads((ADDON / 'blender_manifest.toml').read_text('utf-8'))
     version = manifest['version']
-    extension = [(p.name, p) for p in ADDON.iterdir()
-                 if p.is_file() and (p.suffix == '.py' or p.name in
+    extension = [(p.relative_to(ADDON).as_posix(), p) for p in sorted(ADDON.rglob('*'))
+                 if p.is_file() and '__pycache__' not in p.parts and (p.suffix in {'.py', '.png'} or p.name in
                     {'blender_manifest.toml', 'LICENSE', 'NOTICE.md'})]
-    assert len(extension) == 34, 'Review changed production member set before publishing'
+    assert len(extension) == 59, 'Review changed production member set before publishing'
     assert {'LICENSE', 'NOTICE.md', '__init__.py', 'blender_manifest.toml'} <= {
         name for name, _ in extension}
     skill = [(p.relative_to(ROOT).as_posix(), p)
