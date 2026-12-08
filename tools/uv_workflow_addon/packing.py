@@ -52,9 +52,12 @@ def pack(objects, layer, old_uv_by_name, faces_by_name, constraints_by_name,
          action, width, height, border_px, margin_px):
     """Pack complete selected islands, preserving all other coordinates exactly.
 
-    Native packing uses an inscribed pixel square. Unselected islands are not
-    promised to participate as native obstacles; the caller checks every island.
+    Rectangular atlases use pixel-space rectangle bounds with protected
+    obstacles. Square atlases retain the native concave island solver.
     """
+    if width != height:
+        return _pack_rectangle(objects, layer, old_uv_by_name, faces_by_name, constraints_by_name,
+                               action, width, height, border_px, margin_px)
     span=float(min(width,height)-2*border_px)
     if not np.isfinite(span) or span<=0:fail('Pack border leaves no usable pixel square')
     size=np.asarray([width,height],dtype=np.float64)
@@ -73,8 +76,8 @@ def pack(objects, layer, old_uv_by_name, faces_by_name, constraints_by_name,
         selection[o.name]=chosen;locked[o.name]=frozen
         details[o.name]={'kind':'pack','selected_loops':len(chosen),'locked_island_loops':len(frozen),
                          'changed_loops':0,'native_obstacle_guarantee':False,
-                         'pixel_aspect':[width,height],'packing_region':'inscribed_pixel_square',
-                         'packing_square_px':span,'long_axis_utilization':'not_optimized',
+                         'pixel_aspect':[width,height],'packing_region':'native_square',
+                         'packing_square_px':span,
                          'pin_method':'LOCKED','rotate':action['rotate'],'scale':action['scale']}
     if action['scale'] and any(locked.values()):
         fail('Pack with selected pinned or locked islands requires scale=False','UNSUPPORTED')
@@ -144,3 +147,52 @@ def pack(objects, layer, old_uv_by_name, faces_by_name, constraints_by_name,
             details[n].update(solver='finished',changed_loops=int(np.count_nonzero(np.any(out!=old_uv_by_name[n],axis=1))),
                               protected_roundoff_restored=int(np.count_nonzero(np.any(solved[held]!=expected,axis=1))))
     return outputs,details
+
+
+def _pack_rectangle(objects, layer, arrays, faces_by_name, constraints, action, width, height, border, gap):
+    from . import rectangular
+
+    size = np.array([width, height], dtype=np.float64)
+    output = {name: uv.copy() for name, uv in arrays.items()}
+    layout, held, details = {}, [], {}
+    for obj in objects:
+        name = obj.name
+        groups, _ = core.islands(obj, layer)
+        selected = set(faces_by_name.get(name, ()))
+        selected_groups = {groups[face] for face in selected}
+        if selected != {face for face, root in enumerate(groups) if root in selected_groups}:
+            fail('Pack requires complete numeric UV islands: ' + name)
+        fixed = set(map(int, constraints[name]['fixed']))
+        loops_by_island = {}
+        for face in obj.data.polygons:
+            loops_by_island.setdefault(groups[face.index], []).extend(face.loop_indices)
+        for root, loops in loops_by_island.items():
+            points = arrays[name][loops].astype(np.float64) * size
+            if not np.isfinite(points).all():
+                fail('Nonfinite pack input UV', 'VALIDATION_FAILED')
+            if root in selected_groups and not fixed.intersection(loops):
+                layout[(name, root)] = (loops, points)
+            else:
+                if root in selected_groups and action['scale']:
+                    fail('Pack with selected pinned or locked islands requires scale=False', 'UNSUPPORTED')
+                held.append((*points.min(axis=0), *np.ptp(points, axis=0)))
+        details[name] = {'kind': 'pack', 'packing_region': 'full_rectangle',
+                         'pixel_aspect': [width, height], 'rotate': action['rotate'],
+                         'scale': action['scale'], 'native_obstacle_guarantee': False}
+    if not layout:
+        return output, details
+    factor, pages = rectangular.pack_tiles(
+        [[(key, *np.ptp(points, axis=0)) for key, (_, points) in layout.items()]],
+        width, height, border, gap, rotate=action['rotate'], scale=action['scale'], obstacles=held)
+    if pages is None:
+        fail('Selected UV islands do not fit the rectangular canvas', 'VALIDATION_FAILED')
+    for key, (loops, points) in layout.items():
+        output[key[0]][loops] = rectangular.move(points, factor, *pages[0][key]) / size
+    with core.scratch(objects) as (_, clones):
+        for obj, clone in zip(objects, clones):
+            core._write_uv(clone.data, layer, output[obj.name])
+            if core.islands(clone, layer)[1] != core.islands(obj, layer)[1]:
+                fail('Rectangle packing changed existing numeric UV cuts', 'VALIDATION_FAILED')
+            details[obj.name].update(solver='finished', scale_factor=factor,
+                                     changed_loops=int(np.any(output[obj.name] != arrays[obj.name], axis=1).sum()))
+    return output, details

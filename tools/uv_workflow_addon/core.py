@@ -8,7 +8,7 @@ from contextlib import contextmanager
 import bpy
 import bmesh
 import numpy as np
-from .contract import normalize, fail
+from .contract import UDIM_AUTHORING, normalize, fail
 
 STATE = "uv_workflow_state_v1"
 
@@ -327,7 +327,13 @@ def _quality(objects,layer,v,cs,unit,progress,recipe=None,settings=None):
     try:usage,targets,directions=policies.resolve(objects,layer,v,unit,settings)
     except WorkflowError as exc:settings_error=str(exc)
     kw={'usage':usage} if usage is not None else {}
-    q=measure(measurement_input(objects,layer,unit),v['width'],v['height'],v['pair_budget'],cancel=lambda:progress('checking'),**kw)
+    if 'udim' in v:
+        from .udim_measure import measure as measure_udim
+        if usage and usage['mode'] != 'EXCLUSIVE':
+            fail('UDIM requires exclusive tiles with explicitly declared complete-island reuse')
+        q=measure_udim(objects,layer,unit,v,progress,usage)
+    else:
+        q=measure(measurement_input(objects,layer,unit),v['width'],v['height'],v['pair_budget'],cancel=lambda:progress('checking'),**kw)
     violations=[];seams={}
     for o,c in zip(objects,cs):
         _,cuts=islands(o,layer);m=o.data;uv=coordinates(m,layer)
@@ -377,6 +383,8 @@ def _quality(objects,layer,v,cs,unit,progress,recipe=None,settings=None):
     q['seams']=seams
     from .recipes import evaluate,binding
     evaluate(q,recipe,binding(objects,v,unit) if recipe else None,settings)
+    if 'udim' in q:
+        q['udim']['status']=q['status']
     return q
 
 def _comparable_integrity_snapshot(snapshot,allow_sharp=False):
@@ -419,8 +427,20 @@ def _execute(v,progress,scene,objects,s,supplied):
             from .seams_helper import suggest_seams
             spec=v['seam_suggestions']
             result['seam_suggestions']=suggest_seams(objects,angle_degrees=spec['angle_degrees'],include_boundaries=spec['include_boundaries'],max_examples=spec['max_examples'])
+        if 'udim' in v:
+            from .udim_measure import measure, require_layer
+            layer=v['udim']['layer']
+            require_layer(objects,layer)
+            settings=next((rec.get('settings') for rec in s['candidates'].values()
+                           if rec['layer']==layer and rec['objects']==v['objects']),None)
+            from .policies import resolve
+            usage, _, _ = resolve(objects,layer,v,scene.unit_settings.scale_length,settings)
+            result['udim']=measure(objects,layer,scene.unit_settings.scale_length,v,progress,usage)['udim']
         return result
     cid=v.get('candidate');unit=scene.unit_settings.scale_length
+    if v['operation'] in UDIM_AUTHORING:
+        from .udim import author
+        return author(scene,objects,s,v,unit,progress)
     if v['operation']=='lightmap':
         from .lightmap import generate_lightmap
         return generate_lightmap(scene,objects,s,v,unit,progress)
@@ -463,6 +483,9 @@ def _execute(v,progress,scene,objects,s,supplied):
                         detail.update(status='intrinsic_repair_complete',pack_completed=True,
                                       global_layout_status=q['status'])
                     q['seams']={o.name:q['seams'][clone.name] for o,clone in zip(objects,clones)}
+                    for violation in q['constraints']['violations']:
+                        if len(violation) == 3 and violation[0] in names:
+                            violation[0] = names[violation[0]]
                     for row in q['density']['islands']:row['object']=names[row['object']]
                     for pair in q['overlap']['examples']:
                         for side in ('first','second'):pair[side]['object']=names[pair[side]['object']]
@@ -496,8 +519,13 @@ def _execute(v,progress,scene,objects,s,supplied):
     if v['operation'] in ('edit','adopt'):
         from .consumers import inspect_objects
         consumers=inspect_objects(objects)
-        if any(consumers[o.name].get('unresolved_udim') or layer in consumers[o.name]['protected_udim_layers'] for o in objects):
-            fail('Candidate is now used by an existing UDIM consumer; preserve it and select a separate ordinary UV layer','UNSUPPORTED')
+        if v['operation']=='edit' and any(
+            consumers[o.name].get('unresolved_udim') or layer in consumers[o.name]['protected_udim_layers']
+            for o in objects
+        ):
+            if not (rec['manifest'].get('udim') is not None
+                    and not any(consumers[o.name].get('unresolved_udim') for o in objects)):
+                fail('Use a managed UDIM candidate or a separate layer to edit bound coordinates','UNSUPPORTED')
     if v['operation'] in ('settings','seams'):
         from .management import update
         return update(scene,objects,rec,s,v,unit,progress)

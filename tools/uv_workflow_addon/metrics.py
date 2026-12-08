@@ -115,7 +115,7 @@ def _positive_intersection(a, b):
     return True
 
 
-def _clip_area_exact(a, b):
+def _clip_area_fraction(a, b):
     polygon = [tuple(Fraction(float(v)) for v in p) for p in a]
     clip = [tuple(Fraction(float(v)) for v in p) for p in b]
     for x, y in zip(clip, clip[1:] + clip[:1]):
@@ -129,10 +129,14 @@ def _clip_area_exact(a, b):
                 result.append(tuple(p[k] + t * (q[k] - p[k]) for k in (0, 1)))
         polygon = result
         if len(polygon) < 3:
-            return 0.0
+            return Fraction(0)
     area = abs(sum((_cross(polygon[0], polygon[i], polygon[i + 1])
                     for i in range(1, len(polygon) - 1)), Fraction(0))) / 2
-    return float(area)
+    return area
+
+
+def _clip_area_exact(a, b):
+    return float(_clip_area_fraction(a, b))
 
 
 def _intersection_area(a, b):
@@ -172,17 +176,40 @@ def _point_segment(p, a, b):
     return math.hypot(p[0] - a[0] - t * ux, p[1] - a[1] - t * uy)
 
 
-def _segment_gap(a, b, c, d):
+def _segments_touch(a, b, c, d):
     signs = _orient(a, b, c), _orient(a, b, d), _orient(c, d, a), _orient(c, d, b)
     if signs[0] * signs[1] < 0 and signs[2] * signs[3] < 0:
-        return 0.0
+        return True
     # Endpoint-on-segment and collinear contact need no length tolerance.
     for sign, p, q, r in ((signs[0], c, a, b), (signs[1], d, a, b),
                           (signs[2], a, c, d), (signs[3], b, c, d)):
         if sign == 0 and all(min(q[k], r[k]) <= p[k] <= max(q[k], r[k]) for k in (0, 1)):
-            return 0.0
+            return True
+    return False
+
+
+def _segment_gap(a, b, c, d):
+    if _segments_touch(a, b, c, d):
+        return 0.0
     return min(_point_segment(a, c, d), _point_segment(b, c, d),
                _point_segment(c, a, b), _point_segment(d, a, b))
+
+
+def _fraction_point_gap_squared(point, start, end):
+    delta = [b - a for a, b in zip(start, end)]
+    offset = [p - a for p, a in zip(point, start)]
+    norm = sum(component * component for component in delta)
+    projected = sum(d * p for d, p in zip(delta, offset))
+    factor = min(Fraction(1), max(Fraction(), projected / norm)) if norm else Fraction()
+    return sum((p - factor * d) ** 2 for p, d in zip(offset, delta))
+
+
+def _segment_gap_squared(a, b, c, d):
+    if _segments_touch(a, b, c, d):
+        return Fraction()
+    a, b, c, d = [tuple(Fraction(float(v)) for v in point) for point in (a, b, c, d)]
+    return min(_fraction_point_gap_squared(p, q, r)
+               for p, q, r in ((a, c, d), (b, c, d), (c, a, b), (d, a, b)))
 
 
 def _triangle_gap(a, b):
@@ -448,6 +475,11 @@ def _box_intersects(a, b):
 def _box_gap(a, b):
     return math.hypot(max(a[0] - b[2], b[0] - a[2], 0.0),
                       max(a[1] - b[3], b[1] - a[3], 0.0))
+
+
+def _box_gap_squared(a, b):
+    a, b = [tuple(Fraction(float(v)) for v in box) for box in (a, b)]
+    return sum(max(a[k] - b[k + 2], b[k] - a[k + 2], Fraction()) ** 2 for k in (0, 1))
 
 
 def _leaf_pairs(a, b):
@@ -814,7 +846,7 @@ def _boundary_segments(pixels, valid_uv, groups, topology, cancel):
 
 
 def _gap(pixels, valid_uv, groups, layout_ids_by_group, topology, overlap, budget,
-         cancel, usage=None):
+         cancel, usage=None, exact=False):
     import heapq
     import itertools
 
@@ -823,8 +855,17 @@ def _gap(pixels, valid_uv, groups, layout_ids_by_group, topology, overlap, budge
     base = {"checked_pairs": 0, "exact_distances": 0, "index_node_pair_visits": 0,
             "boundary_segments": 0, "triangle_edges_before_boundary_filter": int(len(ids) * 3)}
     classified = usage is not None
+    box_distance = _box_gap_squared if exact else _box_gap
+    segment_distance = _segment_gap_squared if exact else _segment_gap
 
     def finish(result, unit_count):
+        minimum = result.pop("min_px_squared", None)
+        if exact:
+            proved = result.get("minimum_proven", False)
+            if proved and minimum is None and result["min_px"] == 0:
+                minimum = Fraction(0)
+            result["min_px_squared_fraction"] = ([minimum.numerator, minimum.denominator]
+                                                   if proved and minimum is not None else None)
         if not classified:
             return result
         result = dict(result)
@@ -905,7 +946,7 @@ def _gap(pixels, valid_uv, groups, layout_ids_by_group, topology, overlap, budge
     def push(a, b):
         if a.group is not None and a.group == b.group:
             return
-        lower = _box_gap(a.box, b.box)
+        lower = box_distance(a.box, b.box)
         if lower < best:
             heapq.heappush(heap, (lower, next(sequence), a, b))
 
@@ -921,14 +962,14 @@ def _gap(pixels, valid_uv, groups, layout_ids_by_group, topology, overlap, budge
             interrupted = True; reason = "index_visit_budget"; break
         if a.ids is not None and b.ids is not None:
             for i, j in _leaf_pairs(a, b):
-                if labels[i] == labels[j] or _box_gap(boxes[i], boxes[j]) >= best:
+                if labels[i] == labels[j] or box_distance(boxes[i], boxes[j]) >= best:
                     continue
                 if checked >= budget:
                     interrupted = True; reason = "pair_budget"; break
                 checked += 1
                 if checked % 256 == 0 and cancel.poll():
                     interrupted = True; reason = "cancelled"; break
-                best = min(best, _segment_gap(*segments[i], *segments[j]))
+                best = min(best, segment_distance(*segments[i], *segments[j]))
                 if best == 0:
                     break
             if interrupted or best == 0:
@@ -946,7 +987,8 @@ def _gap(pixels, valid_uv, groups, layout_ids_by_group, topology, overlap, budge
     if containment_unresolved and reason is None:
         reason = "overlap_incomplete_for_containment"
     return finish({**base, "status": "unknown" if incomplete else "pass", "reason": reason,
-                   "min_px": best if math.isfinite(best) else None,
+                   "min_px": (math.sqrt(best) if exact else best) if math.isfinite(best) else None,
+                   "min_px_squared": best if exact and math.isfinite(best) else None,
                    "checked_pairs": checked, "exact_distances": checked,
                    "index_node_pair_visits": visits, "complete": not incomplete,
                    "minimum_proven": not incomplete,
@@ -957,7 +999,7 @@ def _gap(pixels, valid_uv, groups, layout_ids_by_group, topology, overlap, budge
 
 
 def measure(meshes, width=2048, height=2048, pair_budget=2000000, cancel=None,
-            *, usage=None):
+            *, usage=None, exact_gap=False):
     """Return JSON-safe measurements; malformed array contracts raise ValueError."""
     width, height = float(width), float(height)
     if not math.isfinite(width) or not math.isfinite(height) or width <= 0 or height <= 0:
@@ -1108,7 +1150,7 @@ def measure(meshes, width=2048, height=2048, pair_budget=2000000, cancel=None,
         overlap = _overlap(pixels, valid_uv, location, groups, pair_budget, cancellation,
                            usage=resolved_usage, layout_groups=layout_groups)
     gap = _gap(pixels, valid_uv, groups, layout_ids_by_group, topology, overlap,
-               pair_budget, cancellation, usage=resolved_usage)
+               pair_budget, cancellation, usage=resolved_usage, exact=exact_gap)
     if resolved_usage is None:
         failure = bad_g or bad_u or bad_j or outside or overlap["positive_pairs"]
     else:
