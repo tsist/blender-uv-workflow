@@ -250,7 +250,7 @@ def _validate(mesh):
     return name, positions, triangles.astype(np.int64, copy=False), uv, islands
 
 
-_USAGE_MODES = ("EXCLUSIVE", "TILED")
+_USAGE_MODES = ("EXCLUSIVE", "TILED", "TRIM_SHEET")
 
 
 def _validate_usage(usage):
@@ -263,12 +263,12 @@ def _validate_usage(usage):
         raise ValueError("usage.mode is required")
     mode = usage["mode"]
     if not isinstance(mode, str) or mode not in _USAGE_MODES:
-        raise ValueError("usage.mode must be 'EXCLUSIVE' or 'TILED'")
+        raise ValueError("usage.mode must be 'EXCLUSIVE', 'TILED', or 'TRIM_SHEET'")
     groups = usage.get("reuse_groups", [])
     if not isinstance(groups, list):
         raise ValueError("usage.reuse_groups must be a list")
-    if mode == "TILED" and groups:
-        raise ValueError("TILED usage does not allow reuse_groups")
+    if mode in ("TILED", "TRIM_SHEET") and groups:
+        raise ValueError(mode + " usage does not allow reuse_groups")
     normalized = []
     seen_ids = set()
     seen_members = set()
@@ -351,13 +351,14 @@ def _resolve_usage(usage, group_records):
 
 
 def _usage_report(usage):
-    if usage["mode"] == "TILED":
+    if usage["mode"] in ("TILED", "TRIM_SHEET"):
+        mode = usage["mode"]
         return {
-            "mode": "TILED",
+            "mode": mode,
             "reuse_groups": [],
             "layout_unit_count": None,
             "layout_units": "not_applicable",
-            "tile_boundary": "not_applicable",
+            "tile_boundary": "trim_band_bounds_checked" if mode == "TRIM_SHEET" else "not_applicable",
             "gap": "not_applicable",
             "declared_rule": (
                 "all positive intersections between different numeric islands are "
@@ -495,9 +496,9 @@ def _leaf_pairs(a, b):
 
 def _classification_fields(usage, *, declared, undeclared, declared_area, undeclared_area,
                            declared_examples, undeclared_examples, cross_layout, incomplete):
-    if usage["mode"] == "TILED":
+    if usage["mode"] in ("TILED", "TRIM_SHEET"):
         declared_rule = (
-            "TILED: positive intersections between different numeric islands are "
+            usage["mode"] + ": positive intersections between different numeric islands are "
             "declared; same-island self intersections are undeclared"
         )
         cross_layout_pairs = None
@@ -580,7 +581,7 @@ def _overlap_uncompressed(pixels, valid_uv, locations, groups, budget, cancel, u
                         if len(examples) < 16:
                             examples.append({"first": locations(i), "second": locations(j), "area_px2": value})
                         if classified:
-                            if usage["mode"] == "TILED":
+                            if usage["mode"] in ("TILED", "TRIM_SHEET"):
                                 is_declared = groups[i] != groups[j]
                                 is_cross_layout = None
                             else:
@@ -881,14 +882,15 @@ def _gap(pixels, valid_uv, groups, layout_ids_by_group, topology, overlap, budge
         })
         return result
 
-    if classified and usage["mode"] == "TILED":
+    if classified and usage["mode"] in ("TILED", "TRIM_SHEET"):
+        reason = "trim_sheet_usage" if usage["mode"] == "TRIM_SHEET" else "tiled_usage"
         return {
-            **base, "status": "not_applicable", "reason": "tiled_usage",
+            **base, "status": "not_applicable", "reason": reason,
             "min_px": None, "complete": False, "minimum_proven": False,
             "applicable": False, "layout_unit_count": None,
             "within_group_gap": "not_measured",
             "layout_semantics": (
-                "tile boundary and inter-tile gap are not_applicable for TILED; "
+                "tile boundary and inter-tile gap are not_applicable for " + usage["mode"] + "; "
                 "boundary_margin_px remains the original signed unit-tile diagnostic"
             ),
         }

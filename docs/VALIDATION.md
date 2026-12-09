@@ -2,6 +2,8 @@
 
 ## 已有本地验证
 
+0.9.0 在 Windows / Blender 5.3.0（`02f0899d78e3`）完成全量验证：宿主端 87 项单元测试（含 20 项 `test_conform_math.py` 纯 NumPy 矩形化/多边形/镜像绕序/角部释压/PCG 测试、10 项 `test_uv_trim_sheet.py` 条带契约与配方测试及 57 项既有回归）全部通过；真实 Blender 5.3.0 经公共 CLI 跑通双孔弯曲三角面板、8 角 T 形全三角裁片、切角三角压条、以及 3 岛模块化窗框 Trim Sheet 正反例（含省略默认留白、用途配方绑定、光照 UV2 共存、越界 12 px 事务拦截回滚与独占 `pack` 拒收），全部经独立只读冷重开验证通过，并验证插件注册与反注册无残留。
+
 0.8.8 在独立配置验证 Windows / Blender 5.2.1 LTS（`9e2066aef7ef`）与 5.3.0（`02f0899d78e3`）。从 ZIP 安装启用，对启动场景立方体执行 SMART 展开和重新检查，逐值核对原 UV，然后保存候选并在另一 Blender 进程重新验证。
 
 两版运行 `tools/uv_workflow_addon/tests/blender_pack_margin_regression.py` 的七个现有夹具。测试核对像素边距、正方与长方布局、锁定岛、密度保持和部分选择。部分选择夹具保留预期重叠并要求报告指出重叠。用 Blender 的 `--background --factory-startup --disable-autoexec --python-exit-code 23 --python` 指定该脚本即可复跑。
@@ -24,10 +26,10 @@
 使用带 NumPy 的 Python（例如 Blender 随附 Python），在仓库根运行：
 
 ```text
-python -B -m unittest discover -s tools/uv_workflow_addon/tests -p "test_*.py"
+python -B -m unittest discover -s tests -p "test_*.py"
 ```
 
-这是宿主无关的有限数学/契约回归，不需要 `bpy`，也不能代替 Blender GUI 或生产质量验收。
+这是宿主无关的有限数学/契约回归（覆盖 `test_conform_math.py` 与 `test_uv_trim_sheet.py` 共 30 项），不需要 `bpy`，也不能代替 Blender GUI 或生产质量验收。
 
 独立 Blender 的打包间距回归使用程序生成的小型网格，不使用商业资产：
 

@@ -2,21 +2,21 @@
 
 A Blender extension and a companion AI skill for protected, editable UV candidates, explicit constraints, diagnostics, native editing, and consumer-specific review. The interface and most workflow documentation are in Chinese.
 
-**Version 0.8.8 · GPL-3.0-or-later · Blender 5.2.1 LTS / 5.3.0 · Preview release.** See the [full Chinese README](README.md).
+**Version 0.9.0 · GPL-3.0-or-later · Blender 5.2.1 LTS / 5.3.0 · Preview release.** See the [full Chinese README](README.md).
 
 ## Install
 
-Download the assets from [v0.8.8](https://github.com/tsist/blender-uv-workflow/releases/tag/v0.8.8):
+Download the assets from [v0.9.0](https://github.com/tsist/blender-uv-workflow/releases/tag/v0.9.0):
 
-- `uv-workflow-0.8.8.zip` installs through Extensions → Install from Disk. Open the 3D View sidebar (`N`) → UV Workflow. The add-on works independently of blenderctl.
-- `blender-uv-skill-20261117.zip`: extract and copy the complete `skills/blender-uv` directory into your agent's skill directory, retaining the archive's root `LICENSE` and `NOTICE.md` in that installed directory. Back up an existing installation first. The skill is guidance, not a standalone solver.
+- `uv-workflow-0.9.0.zip` installs through Extensions → Install from Disk. Open the 3D View sidebar (`N`) → UV Workflow. The add-on works independently of blenderctl.
+- `blender-uv-skill-20261209.zip`: extract and copy the complete `skills/blender-uv` directory into your agent's skill directory, retaining the archive's root `LICENSE` and `NOTICE.md` in that installed directory. Back up an existing installation first. The skill is guidance, not a standalone solver.
 - `SHA256SUMS.txt`: SHA-256 checksums for both archives.
 
 Do not install GitHub's automatically generated repository source archive as a Blender extension.
 
 ## Scope
 
-Create candidates while preserving source UV layers, use native unwrap and limited repair routes, inspect stretch/overlap/density/gaps, and review actual materials and relevant poses before adoption. A numerical pass is not an artistic or production approval.
+Create candidates while preserving source UV layers, use native unwrap and limited repair routes, conform triangulated/holed/chamfered/concave islands via headless `conform_box`, author declarative `TRIM_SHEET` band layouts with cross-band bleed validation and `trim_fit`, inspect stretch/overlap/density/gaps, and review actual materials and relevant poses before adoption. A numerical pass is not an artistic or production approval.
 
 The add-on uses only Python's standard library and Blender-provided `bpy`, `bmesh`, `mathutils`, and NumPy. This repository does not ship the complete blenderctl project. Optional CLI procedures in the skill require a separate, matching complete CLI; the local validation baseline was CLI 0.88.0 / UV 0.8.7. Do not assume the current public [blenderctl](https://github.com/tsist/blenderctl) branch matches that baseline.
 

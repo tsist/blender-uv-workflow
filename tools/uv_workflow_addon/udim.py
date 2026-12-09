@@ -287,18 +287,102 @@ def _rectify(obj, clone, layer, anchors, unit, size):
     return anchors
 
 
+def _rectify_conform_box(obj, clone, layer, anchors, unit, size):
+    """Topology-agnostic headless rectify via pure-NumPy conform_math (preserves island area & center)."""
+    from . import conform_math as cm
+
+    mesh = clone.data
+    roots, cuts = core.islands(clone, layer)
+    arrays = core.coordinates(mesh, layer)
+    positions = core.world_positions(obj, unit)
+    loop_verts = np.array([l.vertex_index for l in mesh.loops], dtype=np.int64)
+
+    if anchors is None:
+        # Select the largest island by world area (any polygon topology)
+        mesh.calc_loop_triangles()
+        island_area = defaultdict(float)
+        island_seed = {}
+        for tri in mesh.loop_triangles:
+            root = roots[tri.polygon_index]
+            a, b, c = positions[list(tri.vertices)]
+            island_area[root] += float(np.linalg.norm(np.cross(b - a, c - a))) / 2.0
+            if root not in island_seed or tri.polygon_index < island_seed[root]:
+                island_seed[root] = tri.polygon_index
+        if not island_area:
+            fail("Rectify found no valid UV island: " + obj.name, "UNSUPPORTED")
+        best_root = max(island_area, key=lambda r: (island_area[r], -island_seed[r]))
+        anchors = [island_seed[best_root]]
+
+    if any(face >= len(roots) for face in anchors) or len({roots[face] for face in anchors}) != len(anchors):
+        fail("Rectify needs one valid active face per selected UV island: " + obj.name, "CONFLICT")
+
+    for anchor in anchors:
+        faces = sorted(face for face, root in enumerate(roots) if root == roots[anchor])
+        face_loops = [tuple(mesh.polygons[f].loop_indices) for f in faces]
+        old = arrays.copy()
+        try:
+            plan = cm.prepare_conform_plan(
+                arrays, loop_verts, positions, face_loops,
+                target_mode="BOUNDS",
+                corners="AUTO",
+                spacing_mode="LENGTH_3D",
+                pin_mode="FULL_BOUNDARY",
+                corner_relief=True,
+                lock_aspect=True,
+            )
+            # Preserve original island area & centroid in pixel space
+            u0, v0, u1, v1 = plan.target_rect
+            cur_area = max(1e-12, (u1 - u0) * (v1 - v0))
+            orig_pts = arrays[list(plan.topology.all_loops)].astype(np.float64)
+            cx = 0.5 * (float(orig_pts[:, 0].min()) + float(orig_pts[:, 0].max()))
+            cy = 0.5 * (float(orig_pts[:, 1].min()) + float(orig_pts[:, 1].max()))
+            orig_uv_area = abs(cm._signed_area_2d(plan.topology.uvv_coords[list(plan.topology.outer_cycle)]))
+            scale = math.sqrt(max(1e-12, orig_uv_area) / cur_area)
+            hw = 0.5 * (u1 - u0) * scale
+            hh = 0.5 * (v1 - v0) * scale
+            rect = (cx - hw, cy - hh, cx + hw, cy + hh)
+            solved, detail = cm.solve_conform_uv(
+                arrays, loop_verts, positions, face_loops,
+                target_mode="RECT_UV",
+                target_rect=rect,
+                corners="AUTO",
+                relax_method="WARP",
+                spacing_mode="LENGTH_3D",
+                pin_mode="FULL_BOUNDARY",
+                corner_relief=True,
+                strength=1.0,
+            )
+        except ValueError as exc:
+            fail("CONFORM_BOX rectify failed on " + obj.name + ": " + str(exc), "VALIDATION_FAILED")
+        if detail["inverted_faces"] > 0 or detail["degenerate_faces"] > 0:
+            fail("CONFORM_BOX rectify produced invalid faces on " + obj.name, "VALIDATION_FAILED")
+        arrays = solved
+        face_set = set(faces)
+        held = [loop for polygon in mesh.polygons if polygon.index not in face_set for loop in polygon.loop_indices]
+        if held and not np.array_equal(arrays[held], old[held]):
+            fail("Rectify moved UV outside the selected island", "VALIDATION_FAILED")
+        core._write_uv(mesh, layer, arrays)
+        if core.islands(clone, layer) != (roots, cuts):
+            fail("Rectify changed island membership", "VALIDATION_FAILED")
+    return anchors
+
+
 def _layout(objects, layer, manifest, unit, progress):
     operation = manifest["operation"]
     spec = manifest["udim"]
     size = np.asarray([manifest["width"], manifest["height"]], dtype=np.float64)
     rectified = {}
     if spec.get("rectify"):
+        rectify_method = spec.get("rectify_method", "FOLLOW_ACTIVE_QUADS")
         arrays = {}
         with core.scratch(objects) as (_, clones):
             for obj, clone in zip(objects, clones):
                 if obj.name in spec["rectify"]:
                     progress("rectify", object=obj.name)
-                    rectified[obj.name] = _rectify(obj, clone, layer, spec["rectify"][obj.name], unit, size)
+                    if rectify_method == "CONFORM_BOX":
+                        rectified[obj.name] = _rectify_conform_box(obj, clone, layer, spec["rectify"][obj.name], unit, size)
+                    else:
+                        rectified[obj.name] = _rectify(obj, clone, layer, spec["rectify"][obj.name], unit, size)
                 arrays[obj.name] = core.coordinates(clone.data, layer)
         for obj in objects:
             core._write_uv(obj.data, layer, arrays[obj.name])

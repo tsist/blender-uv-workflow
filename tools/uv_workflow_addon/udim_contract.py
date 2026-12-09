@@ -7,11 +7,11 @@ def normalize(spec, operation, names):
     inspect = operation == "inspect"
     packing = operation == "udim_pack"
     standalone = {"equalize_td": {"equalize", "reference"}, "auto_symmetry_stack": {"symmetry"},
-                  "rectify": {"rectify"}}
+                  "rectify": {"rectify", "rectify_method"}}
     allowed = {"layer"} if inspect else standalone.get(operation, set())
     if packing:
         allowed |= {"by", "faces_per_tile", "first_tile", "scale", "rotate", "equalize",
-                    "reference", "symmetry", "rectify"}
+                    "reference", "symmetry", "rectify", "rectify_method"}
     if not isinstance(spec, dict) or set(spec) - allowed:
         fail("Invalid UDIM request fields")
     if inspect and (not isinstance(spec.get("layer"), str) or not spec["layer"]):
@@ -72,6 +72,9 @@ def normalize(spec, operation, names):
                   or len(faces) != len(set(faces))):
                 fail("Rectify accepts unique face indices, an active_face record or automatic selection")
             selections[obj] = faces
+    if "rectify_method" in spec:
+        if spec["rectify_method"] not in ("FOLLOW_ACTIVE_QUADS", "CONFORM_BOX"):
+            fail("udim.rectify_method must be FOLLOW_ACTIVE_QUADS or CONFORM_BOX")
     return spec
 
 

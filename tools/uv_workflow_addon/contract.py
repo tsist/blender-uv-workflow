@@ -38,7 +38,12 @@ def normalize_edit(v, names):
             'sync_pins':(set(),set()),'split':({'delta_px'},set()),
             'orient':({'edge_loops','angle_degrees'},set()),
             'stack':({'reference','pairs','mirrored','group_id'},set()),'unstack':({'offset_px'},set()),
-            'merge_micro_islands':(set(),{'threshold_px2'})}
+            'merge_micro_islands':(set(),{'threshold_px2'}),
+            'conform_box':(set(),{'target','corners','relax_method','spacing_mode','pin_mode',
+                                  'corner_relief','strength','min_stretch_iterations','min_auto_confidence'}),
+            'trim_fit':({'band_id'},{'corners','relax_method','spacing_mode','pin_mode',
+                                     'corner_relief','strength','rotation_steps','preserve_aspect',
+                                     'assign_band','min_stretch_iterations','min_auto_confidence'})}
     kind=action.get('kind')
     if kind not in fields:fail('Unknown edit action')
     required,optional=fields[kind]
@@ -96,6 +101,123 @@ def normalize_edit(v, names):
         if not _number(threshold) or threshold<=0:
             fail('Micro-island threshold_px2 must be finite and positive')
         action['threshold_px2']=float(threshold)
+    if kind=='conform_box':
+        if any(r['domain']!='ISLANDS' for r in selection.values()):
+            fail('conform_box requires complete ISLANDS selection')
+        action=dict(action)
+        target=action.get('target',{'mode':'BOUNDS'})
+        if not isinstance(target,dict):
+            fail('conform_box.target must be an object')
+        tmode=target.get('mode','BOUNDS')
+        if tmode not in ('BOUNDS','UNIT_TILE','RECT_UV','TRIM_BAND'):
+            fail('conform_box.target.mode must be BOUNDS, UNIT_TILE, RECT_UV, or TRIM_BAND')
+        allowed_t={'mode','lock_aspect','rotation_steps'}
+        if tmode=='RECT_UV':
+            allowed_t.add('rect_uv')
+        elif tmode=='TRIM_BAND':
+            allowed_t.add('band_id')
+        if set(target)-allowed_t:
+            fail('Unexpected conform_box.target fields: '+str(sorted(set(target)-allowed_t)))
+        nt=dict(target)
+        nt['mode']=tmode
+        nt.setdefault('lock_aspect',False)
+        nt.setdefault('rotation_steps',0)
+        if type(nt['lock_aspect']) is not bool:
+            fail('conform_box.target.lock_aspect must be boolean')
+        if type(nt['rotation_steps']) is not int or not (0<=nt['rotation_steps']<=3):
+            fail('conform_box.target.rotation_steps must be an integer 0..3')
+        if tmode=='RECT_UV':
+            rect=nt.get('rect_uv')
+            if not isinstance(rect,list) or len(rect)!=4 or not all(_number(x) for x in rect):
+                fail('conform_box.target.rect_uv must be [u0, v0, u1, v1]')
+            if rect[2]<=rect[0] or rect[3]<=rect[1]:
+                fail('conform_box.target.rect_uv must have u1 > u0 and v1 > v0')
+            nt['rect_uv']=[float(x) for x in rect]
+        elif tmode=='TRIM_BAND':
+            bid=nt.get('band_id')
+            if not isinstance(bid,str) or not bid.strip():
+                fail('conform_box.target.band_id must be a non-empty string')
+        action['target']=nt
+        corners=action.get('corners','AUTO')
+        if corners!='AUTO':
+            if len(selection)!=1:
+                fail('Explicit conform_box corners require a single selected target object')
+            if (not isinstance(corners,list) or len(corners)<4 or len(corners)%2!=0
+                    or any(type(i) is not int or i<0 for i in corners) or len(set(corners))!=len(corners)):
+                fail('conform_box.corners must be AUTO or an even list of >= 4 unique nonnegative loop indices')
+        action['corners']=corners
+        action.setdefault('relax_method','WARP')
+        if action['relax_method'] not in ('WARP','HARMONIC','MIN_STRETCH','UNWRAP'):
+            fail('conform_box.relax_method must be WARP, HARMONIC, MIN_STRETCH, or UNWRAP')
+        action.setdefault('spacing_mode','LENGTH_3D')
+        if action['spacing_mode'] not in ('LENGTH_3D','LENGTH_UV','EVEN'):
+            fail('conform_box.spacing_mode must be LENGTH_3D, LENGTH_UV, or EVEN')
+        action.setdefault('pin_mode','FULL_BOUNDARY')
+        if action['pin_mode'] not in ('FULL_BOUNDARY','CORNERS_ONLY'):
+            fail('conform_box.pin_mode must be FULL_BOUNDARY or CORNERS_ONLY')
+        action.setdefault('corner_relief',True)
+        if type(action['corner_relief']) is not bool:
+            fail('conform_box.corner_relief must be boolean')
+        action.setdefault('strength',1.0)
+        if not _number(action['strength']) or not (0.0<=float(action['strength'])<=1.0):
+            fail('conform_box.strength must be in [0.0, 1.0]')
+        action['strength']=float(action['strength'])
+        action.setdefault('min_stretch_iterations',25)
+        if type(action['min_stretch_iterations']) is not int or not (1<=action['min_stretch_iterations']<=200):
+            fail('conform_box.min_stretch_iterations must be an integer 1..200')
+        action.setdefault('min_auto_confidence',0.25)
+        if not _number(action['min_auto_confidence']) or not (0.0<=float(action['min_auto_confidence'])<=1.0):
+            fail('conform_box.min_auto_confidence must be in [0.0, 1.0]')
+        action['min_auto_confidence']=float(action['min_auto_confidence'])
+        v['action']=action
+    if kind=='trim_fit':
+        if any(r['domain']!='ISLANDS' for r in selection.values()):
+            fail('trim_fit requires complete ISLANDS selection')
+        action=dict(action)
+        bid=action.get('band_id')
+        if not isinstance(bid,str) or not bid.strip():
+            fail('trim_fit.band_id must be a non-empty string')
+        corners=action.get('corners','AUTO')
+        if corners!='AUTO':
+            if len(selection)!=1:
+                fail('Explicit trim_fit corners require a single selected target object')
+            if (not isinstance(corners,list) or len(corners)<4 or len(corners)%2!=0
+                    or any(type(i) is not int or i<0 for i in corners) or len(set(corners))!=len(corners)):
+                fail('trim_fit.corners must be AUTO or an even list of >= 4 unique nonnegative loop indices')
+        action['corners']=corners
+        action.setdefault('relax_method','WARP')
+        if action['relax_method'] not in ('WARP','HARMONIC','MIN_STRETCH','UNWRAP'):
+            fail('trim_fit.relax_method must be WARP, HARMONIC, MIN_STRETCH, or UNWRAP')
+        action.setdefault('spacing_mode','LENGTH_3D')
+        if action['spacing_mode'] not in ('LENGTH_3D','LENGTH_UV','EVEN'):
+            fail('trim_fit.spacing_mode must be LENGTH_3D, LENGTH_UV, or EVEN')
+        action.setdefault('pin_mode','FULL_BOUNDARY')
+        if action['pin_mode'] not in ('FULL_BOUNDARY','CORNERS_ONLY'):
+            fail('trim_fit.pin_mode must be FULL_BOUNDARY or CORNERS_ONLY')
+        action.setdefault('corner_relief',True)
+        if type(action['corner_relief']) is not bool:
+            fail('trim_fit.corner_relief must be boolean')
+        action.setdefault('strength',1.0)
+        if not _number(action['strength']) or not (0.0<=float(action['strength'])<=1.0):
+            fail('trim_fit.strength must be in [0.0, 1.0]')
+        action['strength']=float(action['strength'])
+        action.setdefault('rotation_steps',0)
+        if type(action['rotation_steps']) is not int or not (0<=action['rotation_steps']<=3):
+            fail('trim_fit.rotation_steps must be an integer 0..3')
+        action.setdefault('preserve_aspect',True)
+        if type(action['preserve_aspect']) is not bool:
+            fail('trim_fit.preserve_aspect must be boolean')
+        action.setdefault('assign_band',True)
+        if type(action['assign_band']) is not bool:
+            fail('trim_fit.assign_band must be boolean')
+        action.setdefault('min_stretch_iterations',25)
+        if type(action['min_stretch_iterations']) is not int or not (1<=action['min_stretch_iterations']<=200):
+            fail('trim_fit.min_stretch_iterations must be an integer 1..200')
+        action.setdefault('min_auto_confidence',0.25)
+        if not _number(action['min_auto_confidence']) or not (0.0<=float(action['min_auto_confidence'])<=1.0):
+            fail('trim_fit.min_auto_confidence must be in [0.0, 1.0]')
+        action['min_auto_confidence']=float(action['min_auto_confidence'])
+        v['action']=action
     if kind=='pack':
         if any(r['domain']!='ISLANDS' for r in selection.values()):fail('Packing requires complete islands')
         if type(action['rotate']) is not bool or type(action['scale']) is not bool or action['pin_method']!='LOCKED':
@@ -328,8 +450,21 @@ def normalize(value):
     return v
 
 def describe():
-    return {"version": "0.8.8", "milestone": "Protected micro-island merge and packing", "operations": ["generate", "inspect", "validate", "adopt", "restore", "edit", "recipe", "copy_uv", "settings", "seams", "lightmap", "transfer", *UDIM_AUTHORING],
-            "edit_actions": ['translate','rotate','scale','mirror','align','straighten','density','pin','lock','relax','unwrap','stitch','pack','sync_pins','split','orient','stack','unstack','merge_micro_islands'],
+    return {"version": "0.9.0", "milestone": "Headless topology-agnostic UV conform and declarative Trim Sheet", "operations": ["generate", "inspect", "validate", "adopt", "restore", "edit", "recipe", "copy_uv", "settings", "seams", "lightmap", "transfer", *UDIM_AUTHORING],
+            "edit_actions": ['translate','rotate','scale','mirror','align','straighten','density','pin','lock','relax','unwrap','stitch','pack','sync_pins','split','orient','stack','unstack','merge_micro_islands','conform_box','trim_fit'],
+            "conform_box": {
+                "scope": "Headless topology-agnostic box/rectilinear-polygon UV conform for triangulated, mixed, holed, chamfered and concave islands; pure-NumPy WARP/HARMONIC (dense <=500 free verts, PCG >500) and isolated scratch MIN_STRETCH/UNWRAP",
+                "target_modes": ["BOUNDS", "UNIT_TILE", "RECT_UV", "TRIM_BAND"],
+                "corners": "AUTO (4-corner salience detector with confidence gate) or explicit even list (>=4) of boundary loop indices",
+                "relax_methods": ["WARP", "HARMONIC", "MIN_STRETCH", "UNWRAP"],
+                "guards": "Corner relief unpins border ears and short chamfers; WARP includes Tutte bisection fold guard; inverted or zero-area faces fail and roll back",
+            },
+            "trim_sheet": {
+                "settings_mode": "TRIM_SHEET",
+                "fields": ["orientation=HORIZONTAL|VERTICAL", "bands=[{id, range_uv, repeat_along_band, pad_px, world_width_m?}]", "assignments=[{object, faces, band_id}]"],
+                "action": "edit.action.kind=trim_fit aligns complete islands to a declared band with pad_px margin, optional 3D aspect preservation along repeating bands, and automatic assignment registration",
+                "validation": "Strict cross-band bleed check against [range_uv + pad_px]; intra-island folds always fail; cross-island sharing along bands is permitted; atlas pack is blocked; auxiliary lightmap UV2 coexists cleanly",
+            },
             "merge_micro_islands": "2048×2048 unadopted static triangle candidate, one object, full exclusive atlas, no pins/seams/locks/reuse. Merge adjacent charts, pack and commit only with complete quality checks.",
             "pin_sync":"Explicit selected native pin import after validate; coordinates and native flags unchanged, locked-face anchors preserved",
             "split":"Move explicit FACES by delta_px, split continuous selection boundaries and mark seams; preserve prior cuts and unselected UV",
@@ -352,8 +487,8 @@ def describe():
                 "bindings":"Each source_object/source_uv has source_binding geometry/mesh/uv_hash; target_binding geometry/mesh/protection/active_uv. Inspect exposes transfer_identity. Sources and targets must be disjoint in one scene/view layer",
                 "semantics":"New target candidate, original UV/render and sources retained; target native pin constraints retained; no source purpose approval inherited. PROJECTED requires explicit face regions, full single-layer projected coverage and piecewise UV representability; not arbitrary nearest-surface transfer"},
             "seams":{"modes":["MARK","CLEAR","REQUIRE_CUT","REQUIRE_JOIN","FREE","MARK_BY_ANGLE","MARK_FROM_SHARP"],"scope":"explicit object-to-edge index map or geometric angle/sharp rules","semantics":"marking and hard cut/join constraints are distinct; MARK_BY_ANGLE/MARK_FROM_SHARP can also run before generate on unadopted base meshes; sync_sharp=True is explicit opt-in"},
-            "settings":{"fields":["version","binding","mode","reference","reuse_groups","density","directions"],"modes":["EXCLUSIVE","TILED"],
-                "semantics":"Exact geometry/unit/tile binding; complete island face membership; explicit per-island px/m and oriented-edge constraints; raw metrics retained. TILED means single-image repetition, never UDIM authoring"},
+            "settings":{"fields":["version","binding","mode","reference","reuse_groups","density","directions","trim_sheet (TRIM_SHEET only)"],"modes":["EXCLUSIVE","TILED","TRIM_SHEET"],
+                "semantics":"Exact geometry/unit/tile binding; complete island face membership; explicit per-island px/m and oriented-edge constraints; raw metrics retained. TILED means single-image repetition; TRIM_SHEET means explicit non-overlapping band regions with pad_px bleed checks"},
             "reuse":"Complete explicit corner bijection for stack/mirror; identical full face footprints per declared group. Raw/declared/undeclared positive pairs counted independently; same-island folds always fail. Pack requires all members of each selected group",
             "quality": "Independent checks plus exact-bound purpose policy when assigned; visual review remains separate; no universal P0 threshold",
             "recipe": {"operation":"recipe", "fields":["version=1.0","policy","binding"],
@@ -368,6 +503,6 @@ def describe():
             "udim_authoring_operations": {
                 "equalize_td": "Equalize island density around the existing tile centers without packing. Use AREA_WEIGHTED, REFERENCE or TARGET with density_px_m.",
                 "auto_symmetry_stack": "Stack only unique full-island world reflections. Supply udim.symmetry, or use the X plane at zero.",
-                "rectify": "Rectify complete quad islands at the existing island centers. Supply udim.rectify object face indices or active_face records. Otherwise choose the largest world-space quad in a quad-only island.",
+                "rectify": "Rectify UV islands at existing centers. Default FOLLOW_ACTIVE_QUADS requires quad-only islands; set udim.rectify_method=CONFORM_BOX for topology-agnostic headless triangulation/holed island rectification.",
                 "source": "Each operation needs a new candidate ID and an exact source_layers object map. Existing UV/render channels are retained."},
-            "not_yet_supported": ["Trim Sheet", "geometry repair", "shared mesh mutation", "arbitrary unrepresented deformation structures", "changed-topology evaluated reuse/group correspondence", "live GUI multi-frame surface sampling", "configured-renderer displacement or adaptive subdivision equivalence"]}
+            "not_yet_supported": ["geometry repair", "shared mesh mutation", "arbitrary unrepresented deformation structures", "changed-topology evaluated reuse/group correspondence", "live GUI multi-frame surface sampling", "configured-renderer displacement or adaptive subdivision equivalence"]}

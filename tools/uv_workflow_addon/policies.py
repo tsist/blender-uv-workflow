@@ -16,9 +16,12 @@ def _ids(value,label):
 
 
 def normalize(value,names):
-    if not isinstance(value,dict) or set(value)!={'version','binding','mode','reference','reuse_groups','density','directions'} or value['version']!='1.0':
-        fail('Settings require version, binding, mode, reference, reuse_groups, density and directions')
-    if value['mode'] not in ('EXCLUSIVE','TILED'):fail('Settings mode must be EXCLUSIVE or TILED')
+    base_keys={'version','binding','mode','reference','reuse_groups','density','directions'}
+    if not isinstance(value,dict) or not base_keys.issubset(value) or (set(value)-base_keys-{'trim_sheet'}) or value['version']!='1.0':
+        fail('Settings require version, binding, mode, reference, reuse_groups, density and directions (plus trim_sheet only for TRIM_SHEET)')
+    if value['mode'] not in ('EXCLUSIVE','TILED','TRIM_SHEET'):fail('Settings mode must be EXCLUSIVE, TILED or TRIM_SHEET')
+    if value['mode']!='TRIM_SHEET' and 'trim_sheet' in value:fail('trim_sheet is only valid when settings.mode is TRIM_SHEET')
+    if value['mode']=='TRIM_SHEET' and 'trim_sheet' not in value:fail('TRIM_SHEET settings require trim_sheet specification')
     if not isinstance(value['reference'],str) or not value['reference'].strip() or len(value['reference'])>1024:fail('State the intended use of these settings')
     # Use the same exact identity representation as purpose recipes.
     from .recipes import normalize_recipe
@@ -37,7 +40,53 @@ def normalize(value,names):
             _ids(member['faces'],'Reuse faces');key=(member['object'],tuple(sorted(member['faces'])))
             if key in members:fail('An island can belong to only one reuse group')
             members.add(key)
-    if value['mode']=='TILED' and groups:fail('TILED uses explicit repeating-island semantics, not atlas reuse groups')
+    if value['mode'] in ('TILED','TRIM_SHEET') and groups:fail(value['mode']+' uses explicit repeating/band semantics, not atlas reuse groups')
+    if value['mode']=='TRIM_SHEET':
+        value=copy.deepcopy(value)
+        ts=value['trim_sheet']
+        if not isinstance(ts,dict) or not {'orientation','bands','assignments'}.issubset(ts) or (set(ts)-{'orientation','bands','assignments'}):
+            fail('trim_sheet requires orientation, bands and assignments')
+        if ts['orientation'] not in ('HORIZONTAL','VERTICAL'):fail('trim_sheet.orientation must be HORIZONTAL or VERTICAL')
+        bands=ts['bands']
+        if not isinstance(bands,list) or not bands or len(bands)>128:fail('trim_sheet.bands must be a non-empty list of up to 128 bands')
+        band_ids=set();intervals=[]
+        for b in bands:
+            if not isinstance(b,dict) or not {'id','range_uv'}.issubset(b) or (set(b)-{'id','range_uv','repeat_along_band','pad_px','world_width_m'}):
+                fail('Invalid trim_sheet band fields')
+            bid=b['id']
+            if not isinstance(bid,str) or not bid.strip() or bid in band_ids:fail('trim_sheet band id must be a unique non-empty string')
+            band_ids.add(bid)
+            rng=b['range_uv']
+            if not isinstance(rng,list) or len(rng)!=2 or any(type(x) not in (int,float) or not math.isfinite(x) for x in rng):
+                fail('trim_sheet band range_uv must be [min_uv, max_uv]')
+            r0,r1=float(rng[0]),float(rng[1])
+            if not (0.0<=r0<r1<=1.0):fail('trim_sheet band range_uv must satisfy 0 <= min < max <= 1')
+            b['range_uv']=[r0,r1]
+            intervals.append((r0,r1,bid))
+            rep=b.setdefault('repeat_along_band',True)
+            if type(rep) is not bool:fail('trim_sheet band repeat_along_band must be boolean')
+            pad=b.setdefault('pad_px',4.0)
+            if type(pad) not in (int,float) or not math.isfinite(pad) or pad<0.0:fail('trim_sheet band pad_px must be nonnegative finite')
+            b['pad_px']=float(pad)
+            if 'world_width_m' in b and b['world_width_m'] is not None:
+                ww=b['world_width_m']
+                if type(ww) not in (int,float) or not math.isfinite(ww) or ww<=0.0:fail('trim_sheet band world_width_m must be finite positive')
+                b['world_width_m']=float(ww)
+        intervals.sort(key=lambda item:(item[0],item[1]))
+        for idx in range(len(intervals)-1):
+            if intervals[idx][1]>intervals[idx+1][0]+1e-9:
+                fail(f"trim_sheet bands overlap: {intervals[idx][2]} and {intervals[idx+1][2]}")
+        assigns=ts['assignments']
+        if not isinstance(assigns,list) or len(assigns)>10000:fail('trim_sheet.assignments must be a list')
+        seen_assign=set()
+        for a in assigns:
+            if not isinstance(a,dict) or set(a)!={'object','faces','band_id'} or a['object'] not in names:
+                fail('Invalid trim_sheet assignment')
+            _ids(a['faces'],'trim_sheet assignment faces')
+            if a['band_id'] not in band_ids:fail('trim_sheet assignment references unknown band_id: '+str(a['band_id']))
+            akey=(a['object'],tuple(sorted(a['faces'])))
+            if akey in seen_assign:fail('An island may only be assigned to one trim_sheet band')
+            seen_assign.add(akey)
     density=value['density']
     if not isinstance(density,dict) or set(density)!={'default_px_m','regions','relative_tolerance'}:fail('Invalid density policy')
     if type(density['relative_tolerance']) not in (int,float) or not 0<=density['relative_tolerance']<=1:fail('Invalid density tolerance')
@@ -112,6 +161,10 @@ def resolve(objects,layer,manifest,unit,settings):
         if not any(a in p.loop_indices and b in p.loop_indices and (abs(a-b)==1 or {a,b}=={p.loop_start,p.loop_start+p.loop_total-1}) for p in m.polygons):
             fail('Direction loops must be an oriented edge in one face','CONFLICT')
         directions.append(d)
+    if settings['mode']=='TRIM_SHEET':
+        for a in settings['trim_sheet']['assignments']:
+            o=by_name[a['object']]
+            resolve_member(o,a['faces'])
     return usage,targets,directions
 
 
@@ -143,6 +196,43 @@ def evaluate(q,objects,layer,manifest,settings,targets,directions):
     q['direction_constraints']={'status':'fail' if violations else 'pass','violations':violations}
     if violations:
         q['constraints']['violations'].extend(violations);q['constraints']['count']+=len(violations);q['constraints']['status']='fail';q['status']='fail'
+    if settings['mode']=='TRIM_SHEET':
+        ts=settings['trim_sheet'];orient=ts['orientation']
+        w_px=float(manifest['width']);h_px=float(manifest['height'])
+        band_dim=h_px if orient=='HORIZONTAL' else w_px
+        along_dim=w_px if orient=='HORIZONTAL' else h_px
+        band_axis=1 if orient=='HORIZONTAL' else 0
+        along_axis=0 if orient=='HORIZONTAL' else 1
+        band_by_id={b['id']:b for b in ts['bands']}
+        trim_rows=[];trim_violations=[]
+        for a in ts['assignments']:
+            o=by_name[a['object']];m=o.data;uv=core.coordinates(m,layer)
+            b=band_by_id[a['band_id']];r0,r1=float(b['range_uv'][0]),float(b['range_uv'][1])
+            pad_px=float(b.get('pad_px',4.0));rep=bool(b.get('repeat_along_band',True))
+            loops=[li for fi in a['faces'] for li in m.polygons[fi].loop_indices]
+            pts=uv[loops].astype(np.float64)
+            b_vals=pts[:,band_axis]*band_dim;a_vals=pts[:,along_axis]*along_dim
+            safe_lo=r0*band_dim+pad_px;safe_hi=r1*band_dim-pad_px
+            actual_lo=float(b_vals.min());actual_hi=float(b_vals.max())
+            along_lo=float(a_vals.min());along_hi=float(a_vals.max())
+            ok_band=(safe_hi>=safe_lo) and (actual_lo+0.001>=safe_lo) and (actual_hi-0.001<=safe_hi)
+            ok_along=True
+            if not rep:
+                ok_along=(along_lo+0.001>=pad_px) and (along_hi-0.001<=along_dim-pad_px)
+            row={'object':o.name,'face_seed':int(min(a['faces'])),'face_count':len(a['faces']),
+                 'band_id':a['band_id'],'band_px_range':[actual_lo,actual_hi],
+                 'safe_band_px_range':[safe_lo,safe_hi],'along_px_range':[along_lo,along_hi],
+                 'repeat_along_band':rep,'status':'pass' if (ok_band and ok_along) else 'fail'}
+            if not ok_band:
+                trim_violations.append([o.name,'trim_band_bounds',a['band_id'],[actual_lo,actual_hi],[safe_lo,safe_hi]])
+            if not ok_along:
+                trim_violations.append([o.name,'trim_non_repeating_bounds',a['band_id'],[along_lo,along_hi],[pad_px,along_dim-pad_px]])
+            trim_rows.append(row)
+        q['trim_sheet']={'status':'fail' if trim_violations else 'pass','orientation':orient,
+                         'band_count':len(ts['bands']),'assignment_count':len(trim_rows),
+                         'assignments':trim_rows,'violations':trim_violations[:64]}
+        if trim_violations:
+            q['constraints']['violations'].extend(trim_violations[:64]);q['constraints']['count']+=len(trim_violations);q['constraints']['status']='fail';q['status']='fail'
     q['usage_policy']={'mode':settings['mode'],'reference':settings['reference'],'reuse_groups':len(settings['reuse_groups']),
                        'overlap_permission':'different explicitly declared islands only; intra-island folds remain invalid',
                        'unique_baking':'requires EXCLUSIVE mode without reuse groups'}

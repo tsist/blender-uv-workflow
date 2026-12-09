@@ -1,5 +1,7 @@
 """Purpose rules travel separately from their exact model/tile binding."""
 import copy
+import hashlib
+import json
 import math
 import re
 from .contract import fail
@@ -60,10 +62,12 @@ def require_binding(recipe, current):
 
 
 def usage_binding(settings,basis):
-    from .core import _hash
     value={'mode':settings['mode'] if settings else 'EXCLUSIVE','reuse_groups':settings['reuse_groups'] if settings else []}
+    if settings and settings.get('mode')=='TRIM_SHEET' and settings.get('trim_sheet'):
+        ts=settings['trim_sheet']
+        value['trim_sheet']={'orientation':ts['orientation'],'bands':ts['bands']}
     if basis=='CONFIGURED_TARGETS':value['density']=settings['density'] if settings else None
-    return _hash(value)
+    return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,allow_nan=False).encode()).hexdigest()
 
 
 def evaluate(q, recipe, current, settings=None):
@@ -90,7 +94,7 @@ def evaluate(q, recipe, current, settings=None):
              ('border_px_min', q['boundary_margin_px'], q['boundary_margin_px'] is not None, 'min', .001),
              ('gap_px_min', q['gap']['min_px'], q['gap']['complete'], 'min', .001)]
     for key, actual, complete, comparison, tolerance in specs:
-        not_applicable = (key == 'gap_px_min' and complete and q['gap'].get('reason') in ('no_distinct_islands','no_distinct_layout_units')) or (key in ('gap_px_min','border_px_min') and q.get('usage_policy',{}).get('mode')=='TILED')
+        not_applicable = (key == 'gap_px_min' and complete and q['gap'].get('reason') in ('no_distinct_islands','no_distinct_layout_units')) or (key in ('gap_px_min','border_px_min') and q.get('usage_policy',{}).get('mode') in ('TILED','TRIM_SHEET'))
         checks['values'][key] = {'actual': actual, 'limit': policy[key], 'status': 'not_applicable' if not_applicable else 'checked'}
         if not_applicable:
             continue

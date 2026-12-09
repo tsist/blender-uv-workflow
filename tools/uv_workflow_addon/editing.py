@@ -101,6 +101,206 @@ def _density(obj,layer,uv,faces,action,width,height,unit):
     return out,{'kind':'density','islands':rows}
 
 
+def _conform_box(obj, layer, uv, faces, seam_plan, action, width, height, unit, border_px, settings=None):
+    from . import conform_math as cm
+    from .local_solver import solve_pinned_boundary
+
+    mesh = obj.data
+    groups, _ = core.islands(obj, layer)
+    by_island = {}
+    for fi in faces:
+        by_island.setdefault(groups[fi], []).append(fi)
+    island_groups = [sorted(fs) for _, fs in sorted(by_island.items())]
+    if not island_groups:
+        fail('conform_box requires at least one UV island')
+    corners_spec = action['corners']
+    if corners_spec != 'AUTO' and len(island_groups) != 1:
+        fail('Explicit conform_box corners require selecting exactly one UV island', 'CONFLICT')
+
+    target = action['target']
+    tmode = target['mode']
+    if tmode == 'TRIM_BAND':
+        if not settings or settings.get('mode') != 'TRIM_SHEET' or not settings.get('trim_sheet'):
+            fail('TRIM_BAND target requires candidate settings.mode=TRIM_SHEET with declared bands', 'CONFLICT')
+        trim = settings['trim_sheet']
+        band = next((b for b in trim['bands'] if b['id'] == target['band_id']), None)
+        if band is None:
+            fail('Unknown Trim Sheet band_id: ' + target['band_id'], 'NOT_FOUND')
+        # Compute safe band interval accounting for pad_px (matches policies.py default 4.0)
+        orient = trim['orientation']
+        pad_px = float(band.get('pad_px', 4.0))
+        r0, r1 = float(band['range_uv'][0]), float(band['range_uv'][1])
+        pad_uv = pad_px / float(height if orient == 'HORIZONTAL' else width)
+        if r1 - r0 <= 2.0 * pad_uv + 1e-6:
+            fail('Trim band pad_px leaves no usable span: ' + band['id'], 'CONFLICT')
+        b0, b1 = r0 + pad_uv, r1 - pad_uv
+        band_ctx = {'orientation': orient, 'span': (b0, b1), 'band': band}
+    else:
+        band_ctx = None
+
+    positions_3d = core.world_positions(obj, unit)
+    loop_verts = np.array([l.vertex_index for l in mesh.loops], dtype=np.int64)
+    border_uv = (float(border_px) / float(width), float(border_px) / float(height))
+    out = uv.copy()
+    island_details = []
+
+    for island_faces in island_groups:
+        face_loops = [tuple(mesh.polygons[f].loop_indices) for f in island_faces]
+        prev_uv = out.copy()
+        try:
+            # Resolve target rectangle for this island
+            if tmode == 'TRIM_BAND':
+                b0, b1 = band_ctx['span']
+                if band_ctx['orientation'] == 'HORIZONTAL':
+                    trect = (0.0, b0, 1.0, b1)
+                else:
+                    trect = (b0, 0.0, b1, 1.0)
+                eff_mode = 'RECT_UV'
+            else:
+                trect = tuple(target['rect_uv']) if tmode == 'RECT_UV' else None
+                eff_mode = tmode
+
+            relax = action['relax_method']
+            plan = cm.prepare_conform_plan(
+                prev_uv, loop_verts, positions_3d, face_loops,
+                target_rect=trect,
+                target_mode=eff_mode,
+                border_uv=border_uv,
+                corners=corners_spec,
+                spacing_mode=action['spacing_mode'],
+                pin_mode=action['pin_mode'],
+                corner_relief=action['corner_relief'],
+                rotation_steps=target['rotation_steps'],
+                lock_aspect=target['lock_aspect'] if tmode != 'TRIM_BAND' else False,
+                min_auto_confidence=action['min_auto_confidence'],
+            )
+
+            # For TRIM_BAND, match policies.py defaults (repeat_along_band=True, pad_px=4.0)
+            preserve_aspect = action['preserve_aspect'] if 'preserve_aspect' in action else bool(target['lock_aspect'])
+            if tmode == 'TRIM_BAND' and bool(band_ctx['band'].get('repeat_along_band', True)):
+                if preserve_aspect:
+                    b0, b1 = band_ctx['span']
+                    band_span = b1 - b0
+                    if band_ctx['orientation'] == 'HORIZONTAL':
+                        u_span = max(1e-4, band_span * plan.natural_aspect * (float(height) / float(width)))
+                        trect = (0.0, b0, u_span, b1)
+                    else:
+                        v_span = max(1e-4, band_span / max(plan.natural_aspect, 1e-6) * (float(width) / float(height)))
+                        trect = (b0, 0.0, b1, v_span)
+                    plan = cm.prepare_conform_plan(
+                        prev_uv, loop_verts, positions_3d, face_loops,
+                        target_rect=trect,
+                        target_mode='RECT_UV',
+                        border_uv=border_uv,
+                        corners=corners_spec,
+                        spacing_mode=action['spacing_mode'],
+                        pin_mode=action['pin_mode'],
+                        corner_relief=action['corner_relief'],
+                        rotation_steps=target['rotation_steps'],
+                        lock_aspect=False,
+                        min_auto_confidence=action['min_auto_confidence'],
+                    )
+            elif tmode == 'TRIM_BAND' and not bool(band_ctx['band'].get('repeat_along_band', True)):
+                # Non-repeating trim band must also respect pad_px along the main axis
+                b0, b1 = band_ctx['span']
+                pad_px = float(band_ctx['band'].get('pad_px', 4.0))
+                if band_ctx['orientation'] == 'HORIZONTAL':
+                    ap = pad_px / float(width)
+                    trect = (ap, b0, 1.0 - ap, b1)
+                else:
+                    ap = pad_px / float(height)
+                    trect = (b0, ap, b1, 1.0 - ap)
+                plan = cm.prepare_conform_plan(
+                    prev_uv, loop_verts, positions_3d, face_loops,
+                    target_rect=trect,
+                    target_mode='RECT_UV',
+                    border_uv=border_uv,
+                    corners=corners_spec,
+                    spacing_mode=action['spacing_mode'],
+                    pin_mode=action['pin_mode'],
+                    corner_relief=action['corner_relief'],
+                    rotation_steps=target['rotation_steps'],
+                    lock_aspect=bool(preserve_aspect),
+                    min_auto_confidence=action['min_auto_confidence'],
+                )
+
+            if relax in ('WARP', 'HARMONIC'):
+                out, detail = cm.solve_conform_plan(
+                    prev_uv, plan,
+                    relax_method=relax,
+                    spacing_mode=action['spacing_mode'],
+                    pin_mode=action['pin_mode'],
+                    corner_relief=action['corner_relief'],
+                    target_mode=tmode,
+                    strength=action['strength'],
+                )
+                # Concave polygon fallback to isolated native MIN_STRETCH if WARP still folded
+                if detail['inverted_faces'] > 0 and relax == 'WARP' and detail['corner_count'] > 4:
+                    pinned_loops = {
+                        li: pt
+                        for uid, pt in plan.pinned_uvv_targets.items()
+                        for li in plan.topology.uvv_to_loops[uid]
+                    }
+                    native_uv, ninfo = solve_pinned_boundary(
+                        obj, layer, prev_uv, island_faces, pinned_loops, seam_plan, width, height,
+                        minimize_stretch=True, iterations=action['min_stretch_iterations'],
+                    )
+                    solved_uvv = np.array(
+                        [native_uv[ls[0]] for ls in plan.topology.uvv_to_loops], dtype=np.float64
+                    )
+                    out, fin = cm.blend_and_finalize_uv(prev_uv, plan, solved_uvv, strength=action['strength'])
+                    detail.update(fin)
+                    detail['solver'] = ninfo
+                    detail['fold_fallback'] = True
+            else:
+                pinned_loops = {
+                    li: pt
+                    for uid, pt in plan.pinned_uvv_targets.items()
+                    for li in plan.topology.uvv_to_loops[uid]
+                }
+                native_uv, ninfo = solve_pinned_boundary(
+                    obj, layer, prev_uv, island_faces, pinned_loops, seam_plan, width, height,
+                    minimize_stretch=(relax == 'MIN_STRETCH'),
+                    iterations=action['min_stretch_iterations'],
+                )
+                solved_uvv = np.array(
+                    [native_uv[ls[0]] for ls in plan.topology.uvv_to_loops], dtype=np.float64
+                )
+                out, fin = cm.blend_and_finalize_uv(prev_uv, plan, solved_uvv, strength=action['strength'])
+                detail = {
+                    'kind': 'conform_box',
+                    'relax_method': relax,
+                    'spacing_mode': action['spacing_mode'],
+                    'pin_mode': action['pin_mode'],
+                    'corner_relief': bool(action['corner_relief']),
+                    'relief_count': len(plan.relief_uvvs),
+                    'corner_source': plan.corner_source,
+                    'corner_count': len(plan.corner_uvvs),
+                    'corner_confidence': float(plan.corner_confidence),
+                    'corner_loops': [int(plan.topology.uvv_to_loops[uid][0]) for uid in plan.corner_uvvs],
+                    'target_mode': tmode,
+                    'target_rect': [float(x) for x in plan.target_rect],
+                    'natural_aspect': float(plan.natural_aspect),
+                    'hole_count': len(plan.topology.hole_cycles),
+                    'strength': float(action['strength']),
+                    'fold_fallback': False,
+                    'solver': ninfo,
+                    **fin,
+                }
+        except ValueError as exc:
+            fail('conform_box failed on ' + obj.name + ': ' + str(exc), 'VALIDATION_FAILED')
+
+        if detail['inverted_faces'] > 0:
+            fail(f"conform_box produced {detail['inverted_faces']} inverted face(s) on {obj.name}", 'VALIDATION_FAILED')
+        if detail['degenerate_faces'] > 0:
+            fail(f"conform_box produced {detail['degenerate_faces']} degenerate zero-area face(s) on {obj.name}", 'VALIDATION_FAILED')
+        detail['face_seed'] = int(island_faces[0])
+        detail['face_count'] = len(island_faces)
+        island_details.append(detail)
+
+    return out, {'kind': 'conform_box', 'islands': island_details}
+
+
 def _micro_merge_draft(obj, layer, record, constraints, faces, native_seams, params, action, adopted, progress):
     from .consumers import inspect_objects
     from .micro_island_merge import merge_micro_islands
@@ -181,7 +381,7 @@ def edit_candidate(scene,objects,record,s,v,unit,progress):
         from .policies import defaults
         from .recipes import binding as recipe_binding
         settings=edited.setdefault('settings',defaults(recipe_binding(objects,check,unit)))
-        if settings['mode']=='TILED':fail('Atlas stack/unstack requires EXCLUSIVE settings; tiled repetition is a separate intent','CONFLICT')
+        if settings['mode'] in ('TILED','TRIM_SHEET'):fail('Atlas stack/unstack requires EXCLUSIVE settings; '+settings['mode']+' is a separate intent','CONFLICT')
         if kind=='stack':
             if any(g['id']==action['group_id'] for g in settings['reuse_groups']):fail('Reuse group id already exists','CONFLICT')
             packed,details,declaration=stack(objects,layer,old_uv,v['selection'],action,width,height)
@@ -200,7 +400,7 @@ def edit_candidate(scene,objects,record,s,v,unit,progress):
         from .packing import pack_with_reuse
         face_scopes={o.name:selected_loops(o,layer,v['selection'][o.name])[1] for o in objects if o.name in v['selection']}
         policy=record.get('recipe',{}).get('policy',{})
-        if edited.get('settings',{}).get('mode')=='TILED':fail('TILED uses density/orientation and repetition, not atlas pack','CONFLICT')
+        if edited.get('settings',{}).get('mode') in ('TILED','TRIM_SHEET'):fail(edited['settings']['mode']+' uses band/tiling semantics, not exclusive atlas pack','CONFLICT')
         packed,details=pack_with_reuse(objects,layer,old_uv,face_scopes,{o.name:c for o,c in zip(objects,cs)},action,
             width,height,policy.get('border_px_min',check['border_px']),policy.get('gap_px_min',check['margin_px']),edited.get('settings'))
     for o,c in zip(objects,cs):
@@ -237,6 +437,43 @@ def edit_candidate(scene,objects,record,s,v,unit,progress):
             plan=record.get('seam_plan',record['metrics']['seams']).get(o.name,[])
             out,details[o.name]=solve(o,layer,uv,faces,c,plan,action,width,height)
         elif kind=='density':out,details[o.name]=_density(o,layer,uv,faces,action,width,height,unit)
+        elif kind=='conform_box':
+            plan=record.get('seam_plan',record['metrics']['seams']).get(o.name,[])
+            out,details[o.name]=_conform_box(
+                o,layer,uv,faces,plan,action,width,height,unit,check['border_px'],edited.get('settings')
+            )
+        elif kind=='trim_fit':
+            settings=edited.get('settings')
+            if not settings or settings.get('mode')!='TRIM_SHEET':
+                fail('trim_fit requires candidate settings.mode=TRIM_SHEET','CONFLICT')
+            plan=record.get('seam_plan',record['metrics']['seams']).get(o.name,[])
+            conform_action={
+                'kind':'conform_box',
+                'target':{'mode':'TRIM_BAND','band_id':action['band_id'],'lock_aspect':False,'rotation_steps':action['rotation_steps']},
+                'corners':action['corners'],
+                'relax_method':action['relax_method'],
+                'spacing_mode':action['spacing_mode'],
+                'pin_mode':action['pin_mode'],
+                'corner_relief':action['corner_relief'],
+                'strength':action['strength'],
+                'preserve_aspect':action['preserve_aspect'],
+                'min_stretch_iterations':action['min_stretch_iterations'],
+                'min_auto_confidence':action['min_auto_confidence'],
+            }
+            out,det=_conform_box(o,layer,uv,faces,plan,conform_action,width,height,unit,check['border_px'],settings)
+            det['kind']='trim_fit';det['band_id']=action['band_id']
+            if action['assign_band']:
+                groups,_=core.islands(o,layer)
+                by_island={}
+                for fi in faces:by_island.setdefault(groups[fi],[]).append(fi)
+                assigns=settings['trim_sheet']['assignments']
+                new_keys={(o.name,tuple(sorted(fs))) for fs in by_island.values()}
+                assigns[:]=[a for a in assigns if (a['object'],tuple(sorted(a['faces']))) not in new_keys]
+                for fs in sorted(by_island.values(),key=min):
+                    assigns.append({'object':o.name,'faces':sorted(fs),'band_id':action['band_id']})
+                from .policies import normalize as normalize_settings
+                edited['settings']=normalize_settings(settings,[ob.name for ob in objects])
+            details[o.name]=det
         elif kind=='straighten':
             chain,aliases=_chain(o,uv,indices)
             out,details[o.name]=apply_coordinates(uv,chain,action,width,height)

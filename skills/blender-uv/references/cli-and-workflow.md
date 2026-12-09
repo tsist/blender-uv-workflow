@@ -47,7 +47,7 @@
 2. **`seams`**：按显式边索引或几何规则更新接缝计划。模式包括 `MARK`、`CLEAR`、`REQUIRE_CUT`、`REQUIRE_JOIN`、`FREE`、`MARK_BY_ANGLE`（支持 `angle_degrees`、`include_boundaries`、`clear_existing` 及显式开关 `sync_sharp`）与 `MARK_FROM_SHARP`。其中 `MARK_BY_ANGLE` 与 `MARK_FROM_SHARP` 既可在生成前直接作用于基础网格，也可作用于已有候选。
 3. **`lightmap`**：为已有 `active_render` 主层的对象创建或显式 `overwrite: true` 更新非渲染光照层（默认 `layer: "UVMap_Lightmap"`、`width`/`height` 64–8192 默认 1024、`box_div` 1–48 默认 12、`margin_div` 0–0.5 默认 0.1），自动核验零重叠与 `[0, 1]` 范围，保持原渲染层与接缝完好。
 4. **`copy_uv`**：按 `source_layers` 把已有 UV 层原样复制为新候选，保护原层、pin 与 `active_render` 绑定。
-5. **`settings`**：记录布局用途（`EXCLUSIVE` 或 `TILED`）、`reuse_groups`（完整岛复用声明）、逐岛 `density` 与有向边 `directions`，用于后续检查与排布约束，自身保持 UV 坐标不变。
+5. **`settings`**：记录布局用途（`EXCLUSIVE`、`TILED` 或 `TRIM_SHEET`）、`reuse_groups`（独占复用声明）、`trim_sheet`（仅 `TRIM_SHEET` 模式：声明 `orientation`、不重叠 `bands` 的 `id`/`range_uv`/`repeat_along_band`/`pad_px`/`world_width_m` 与 `assignments`）、逐岛 `density` 与有向边 `directions`，用于后续检查与排布约束，自身保持 UV 坐标不变。
 6. **`recipe`**：把数值阈值 `policy`（含 `density_basis`: `ISLAND_AREA_REFERENCE` 或 `CONFIGURED_TARGETS`、拉伸、密度偏差与边距限值）显式绑定到当前几何、单位与图幅。换模型、单位或图幅后重新审阅并显式重绑。
 7. **`edit`**：在已有候选上执行受管局部修改并递增版本号（详见下表）。
 8. **`validate` / `adopt` / `restore`**：原生手改 UV 或接缝后先跑 `validate` 刷新测量与指纹；硬检查与用途数值通过后用 `adopt` 切换编辑层与接缝计划；需要退回原编辑层时运行 `restore`。
@@ -76,6 +76,8 @@
 | `stack` | `reference: {object, face}`、`pairs`、`mirrored`、`group_id` | 完整岛显式角点双射堆叠并登记复用组 |
 | `unstack` | 非零 `offset_px` | 按对象与最小面索引顺序分离堆叠岛并更新复用组 |
 | `merge_micro_islands` | 无 | 面向 2K 静态独占三角单对象未采用候选，合并相邻微岛并重排 |
+| `conform_box` | `target`（`mode`: `BOUNDS`/`UNIT_TILE`/`RECT_UV`/`TRIM_BAND`，可选 `rect_uv`/`band_id`/`lock_aspect`/`rotation_steps`）、`corners`（`"AUTO"` 或偶数个边界 `loop`）、`relax_method`（`WARP`/`HARMONIC`/`MIN_STRETCH`/`UNWRAP`）、`spacing_mode`、`pin_mode`、`corner_relief`、`strength`、`min_stretch_iterations`、`min_auto_confidence` | 完整 `ISLANDS`，支持三角面、多边面、带孔、镜像绕序与 6/8/10+ 角正交多边形；出现翻转或零面积退化自动拦截回滚 |
+| `trim_fit` | `band_id`（必填），可选 `corners`、`relax_method`、`spacing_mode`、`pin_mode`、`corner_relief`、`preserve_aspect`、`assign_band`、`strength`、`rotation_steps`、`min_stretch_iterations`、`min_auto_confidence` | 完整 `ISLANDS`，需候选处于 `TRIM_SHEET` 模式；自动贴齐目标条带安全留白区间，重复条带默认保 3D 长宽比并可自动登记归属 |
 
 ## 现场接续、批量作业与冷重开
 

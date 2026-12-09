@@ -1,9 +1,9 @@
 # 独立仓库与发行来源
 
-本仓库管理 UV 插件和配套技能。0.8.8 延续已有运行架构和 CLI 接口，更新扩展版本与双版本验证说明。当前发行附件校验值见仓库根目录 `SHA256SUMS.txt`。
+本仓库管理 UV 插件和配套技能。0.9.0 在 0.8.8 基础上新增纯 NumPy 无头拓扑无关矩形化内核（`conform_math.py`）、`conform_box` / `trim_fit` 编辑动作、声明式 `TRIM_SHEET` 策略校验与侧栏界面同步。当前发行附件校验值见仓库根目录 `SHA256SUMS.txt`。
 
-- `tools/uv_workflow_addon/` 的 32 个顶层文件与已验 0.8.7 插件 ZIP 原样一致，包括完整 LICENSE 与 NOTICE。
-- `skills/blender-uv/` 的主技能、20 篇参考和 LICENSE 原样保留；原工作流文档在 `docs/cli/UV工作流.md`。
+- `tools/uv_workflow_addon/` 包含 60 个生产成员（含 `_ui_kit/` 与新增 `conform_math.py`，以及完整 `LICENSE` 与 `NOTICE.md`）。
+- `skills/blender-uv/` 包含主技能、配套参考手册与 `LICENSE`；原工作流文档在 `docs/cli/UV工作流.md`。
 - 有限可移植测试从原项目复制。依赖完整 CLI 的旧整套验收没有伪装成独立插件测试。
 - 本地游戏资产、工程、审计原文、WM、配置和凭据不分发。技能内仅保留原有历史证据路径与限制说明。
 

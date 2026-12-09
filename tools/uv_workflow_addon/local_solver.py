@@ -129,3 +129,120 @@ def solve(obj, layer, uv, faces, constraints, seam_plan, action, width, height):
         detail.update(solver='finished',changed_loops=int(np.count_nonzero(np.any(out!=uv,axis=1))),
                       protected_roundoff_restored=int(np.count_nonzero(np.any(solved[held]!=expected,axis=1))))
         return out,detail
+
+
+def solve_pinned_boundary(obj, layer, uv, faces, pinned_loop_targets, seam_plan, width, height, *,
+                          minimize_stretch=False, iterations=25):
+    """Pin explicit boundary UV targets on an isolated scratch clone and relax interior via native Blender."""
+    chosen = sorted({i for f in faces for i in obj.data.polygons[f].loop_indices})
+    selected = set(chosen)
+    pinned_loops = sorted(set(int(i) for i in pinned_loop_targets) & selected)
+    free = sorted(selected - set(pinned_loops))
+    if not pinned_loops:
+        fail('Pinned boundary solve requires pinned target loops', 'UNSUPPORTED')
+    ratio = np.array([width, height], dtype=np.float64) / max(width, height)
+    seeded = uv.astype(np.float64, copy=True)
+    for li, pt in pinned_loop_targets.items():
+        if int(li) in selected:
+            seeded[int(li)] = pt
+    working = (seeded * ratio).astype(np.float32)
+    if not np.isfinite(working).all():
+        fail('Nonfinite input UV for pinned conform solve', 'VALIDATION_FAILED')
+    if not free:
+        out = uv.copy()
+        for li in pinned_loops:
+            out[li] = seeded[li].astype(np.float32)
+        return out, {'solver': 'native_pinned_only', 'free_loops': 0, 'pinned_loops': len(pinned_loops)}
+
+    with core.scratch([obj]) as (scene, clones):
+        clone = clones[0]
+        mesh = clone.data
+        mesh.materials.clear()
+        while mesh.uv_layers:
+            mesh.uv_layers.remove(mesh.uv_layers[0])
+        mesh.uv_layers.new(name=layer)
+        core._write_uv(mesh, layer, working)
+
+        _, numeric_cuts = core.islands(obj, layer)
+        cuts = set(seam_plan)
+        face_set = set(faces)
+        edge_in_faces = {}
+        for p in mesh.polygons:
+            if p.index in face_set:
+                for li in p.loop_indices:
+                    edge_in_faces.setdefault(mesh.loops[li].edge_index, 0)
+                    edge_in_faces[mesh.loops[li].edge_index] += 1
+        for e in mesh.edges:
+            is_boundary = edge_in_faces.get(e.index, 0) == 1
+            e.use_seam = is_boundary or (tuple(sorted(e.vertices)) in numeric_cuts)
+
+        held = sorted((set(range(len(uv))) - selected) | set(pinned_loops))
+        for i in held:
+            mesh.uv_layers[layer].data[i].pin_uv = True
+        clone.select_set(True)
+        bpy.context.view_layer.objects.active = clone
+        ts = scene.tool_settings
+        ts.use_uv_select_sync = False
+        ts.uv_select_mode = 'VERTEX'
+        ts.mesh_select_mode = (False, False, True)
+        try:
+            bpy.ops.object.mode_set(mode='EDIT')
+            bm = bmesh.from_edit_mesh(mesh)
+            bm.faces.ensure_lookup_table()
+            bm.faces.index_update()
+            bm.verts.index_update()
+            for v in bm.verts:
+                v.hide_set(False)
+            for e in bm.edges:
+                e.hide_set(False)
+            bm.select_mode = {'FACE'}
+            indexed_loops = []
+            for f in bm.faces:
+                source_loops = list(mesh.polygons[f.index].loop_indices)
+                f.hide_set(False)
+                in_island = f.index in face_set
+                f.select_set(in_island)
+                f.uv_select_set(in_island)
+                for loop, loop_index in zip(f.loops, source_loops):
+                    loop.uv_select_vert_set(in_island)
+                    loop.uv_select_edge_set(in_island)
+                    indexed_loops.append((loop_index, loop))
+            bm.uv_select_flush_mode(flush_down=False)
+            bmesh.update_edit_mesh(mesh)
+            with uv_area():
+                res = bpy.ops.uv.unwrap(
+                    method='CONFORMAL',
+                    fill_holes=True,
+                    correct_aspect=False,
+                    use_subsurf_data=False,
+                    margin=0.0,
+                )
+                if res != {'FINISHED'}:
+                    fail('Native conformal unwrap did not finish: ' + str(res), 'VALIDATION_FAILED')
+                if minimize_stretch:
+                    # Blender 5.2+ stretch_begin clears user pins; exclude pinned vertices via UV selection
+                    free_set = set(free)
+                    for loop_index, loop in indexed_loops:
+                        loop.uv_select_vert_set(loop_index in free_set)
+                    bm.uv_select_flush_mode(flush_down=False)
+                    bmesh.update_edit_mesh(mesh)
+                    res2 = bpy.ops.uv.minimize_stretch(iterations=int(iterations), fill_holes=True, blend=0.0)
+                    if res2 != {'FINISHED'}:
+                        fail('Native minimize_stretch did not finish: ' + str(res2), 'VALIDATION_FAILED')
+        finally:
+            if clone.mode != 'OBJECT':
+                bpy.ops.object.mode_set(mode='OBJECT')
+
+        solved = core.coordinates(mesh, layer)
+        if not np.isfinite(solved).all():
+            fail('Native pinned conform solve produced nonfinite UV', 'VALIDATION_FAILED')
+        out = uv.copy()
+        for li in pinned_loops:
+            out[li] = seeded[li].astype(np.float32)
+        out[free] = (solved[free].astype(np.float64) / ratio).astype(np.float32)
+        return out, {
+            'solver': 'native_conformal_min_stretch' if minimize_stretch else 'native_conformal',
+            'free_loops': len(free),
+            'pinned_loops': len(pinned_loops),
+            'iterations': int(iterations) if minimize_stretch else 1,
+        }

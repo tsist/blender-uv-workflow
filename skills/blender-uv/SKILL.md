@@ -2,7 +2,7 @@
 name: blender-uv
 description: 在定稿白模上规划接缝、展开 UV、分配像素密度并完成棋盘与冷重开核验，交付可编辑的 UV 工作副本。接到资产、角色、硬表面或场景的展 UV、重排、局部修补、光照 UV2 生成或拓扑迁移任务时使用。
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # Blender UV 制作手册
@@ -24,7 +24,7 @@ $jobs = 'work/audit/<batch>/>\jobs'
 
 动手前理清五件事：
 
-1. **明确布局用途**：给独立绘制或烘焙用的面选 `EXCLUSIVE`（独占单图幅，确保不同布局单元无意外重叠）；给大面积重复纹理选 `TILED`（单图平铺，允许跨岛重复，保持单岛自身无折叠）；多个对象共用一张图时放进同一个 `uv.run` 请求做联合排布。
+1. **明确布局用途**：给独立绘制或烘焙用的面选 `EXCLUSIVE`（独占单图幅，确保不同布局单元无意外重叠）；给大面积重复纹理选 `TILED`（单图平铺，允许跨岛重复，保持单岛自身无折叠）；给公用条带修边贴图选 `TRIM_SHEET`（在 `settings` 里声明 `trim_sheet` 方向、各条带 `range_uv` 与防串色 `pad_px`，允许合法同条带跨岛平铺，严格拦截跨带越界与单岛自折）；多个对象共用一张图时放进同一个 `uv.run` 请求做联合排布。
 2. **核对旧贴图与着色器**：从 `inspect` 报告的 `consumers` 查清哪些图像节点读取 `active_render`（隐式绑定），哪些 `UV Map` 节点指定了层名（显式绑定）。已有成品贴图或既有 UDIM 时，保留原 UV 层与 `active_render` 绑定，另建新候选层操作。
 3. **查几何健康度**：需要排查零面积三角、非流形边或重合面时，在 `inspect` 请求里加上 `"diagnostics": {"max_examples": 1000}`。发现几何缺陷时把精确的对象、面、边索引交回建模部门修复，修好后重新计算文件 SHA 再展 UV。
 4. **选定像素密度与边距**：按近景镜头和图幅分配纹素预算（线密度提高 2 倍，所需像素面积约为 4 倍）。2K 图幅常规岛边距留 8–16 px，1K 紧凑硬表面或薄边至少留 4–8 px，防止降级采样串色。
@@ -58,7 +58,7 @@ $jobs = 'work/audit/<batch>/>\jobs'
 1. **先锁定方向与复用组**：带文字、木纹、拉丝或布料经纬的面，用 `edit` 的 `orient` 对齐有向边，再用 `settings` 登记方向规则与 `reuse_groups`（重复件声明完整岛复用，避免误报重叠）。
 2. **再调重点区域密度**：对近景主面（如正脸、仪表盘、正面标识）执行整岛 `edit density` 设目标 `target_px_m`，把预算落到实处。
 3. **按策略执行联合排布**：保持绝对密度时运行 `pack(scale=false)`；按区域比例填满图幅时先记录事前比例和下限，再跑 `pack(scale=true)` 并核对实际缩放系数与边距。有方向锁定的图幅把 `rotate` 设为 `false`。
-4. **局部修补与合并微岛**：对局部拉长区域用 `FACES`/`ISLANDS` 做保边界 `relax` 或 `unwrap`（可选 `MINIMUM_STRETCH`），对连续选区用 `split` 切开并标缝，对共享边用 `stitch` 缝合；2K 静态独占三角图集出现大量碎岛时，可用 `merge_micro_islands` 合并相邻微岛并重排。
+4. **局部修补、拓扑无关矩形化与合并微岛**：对局部拉长区域用 `FACES`/`ISLANDS` 做保边界 `relax` 或 `unwrap`（可选 `MINIMUM_STRETCH`）；遇到三角化模型、多边面、带镂空圆孔、带细倒角或 L/T/U 形异形岛需要拉方正时，直接运行 `edit` 的 `conform_box`（支持自动 4 角点或显式偶数多角点、`WARP`/`HARMONIC`/`MIN_STRETCH`/`UNWRAP` 四种松弛与 `corner_relief` 防倒角压塌），或在 `operation="rectify"` 中设 `udim.rectify_method="CONFORM_BOX"`；对齐 Trim Sheet 条带时用 `edit` 的 `trim_fit` 一步贴齐目标 `band_id` 并登记归属；对连续选区用 `split` 切开并标缝，对共享边用 `stitch` 缝合；2K 静态独占三角图集出现大量碎岛时，可用 `merge_micro_islands` 合并相邻微岛并重排。
 5. **需要复用规则或迁移 UV 时**：用 `uv export-policy` / `uv import-policy` 导出或重绑 `settings` 与 `recipe`；在同拓扑或近共面模型间迁移 UV，走 `uv transfer-source` → `uv transfer-prepare` → `uv run`（或 `uv transfer-execute`），按需选 `INDEXED`、`EXPLICIT` 或 `PROJECTED`。
 
 ## 第四步：棋盘复审、表面采样与冷重开

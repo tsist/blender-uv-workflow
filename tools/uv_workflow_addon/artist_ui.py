@@ -158,7 +158,7 @@ class UVW_OT_artist_layout(bpy.types.Operator):
 
     operation: bpy.props.EnumProperty(items=(
         ("equalize_td", "统一纹素密度", ""),
-        ("rectify", "拉直四边面 UV 岛", ""),
+        ("rectify", "拉直 UV 岛", ""),
         ("udim_pack", "排列 UDIM", ""),
     ))
 
@@ -173,6 +173,9 @@ class UVW_OT_artist_layout(bpy.types.Operator):
                 if self.operation == "equalize_td":
                     request["density_px_m"] = scene.uvw_edit_density
                     request["udim"] = {"equalize": "TARGET"}
+                elif self.operation == "rectify":
+                    method = getattr(scene, "uvw_rectify_method", "FOLLOW_ACTIVE_QUADS")
+                    request["udim"] = {"rectify_method": method}
                 elif self.operation == "udim_pack":
                     request["udim"] = {
                         "by": scene.uvw_udim_group_by,
@@ -189,7 +192,7 @@ class UVW_OT_artist_layout(bpy.types.Operator):
                 scene.uvw_candidate = result["candidate"]
             messages = {
                 "equalize_td": f"已统一至 {scene.uvw_edit_density:g} 像素/米",
-                "rectify": "已拉直最大四边面 UV 岛",
+                "rectify": "已拉直目标 UV 岛",
                 "udim_pack": f"已排列 {len(result['udim']['tiles'])} 个 UDIM 图格",
             }
             return _operator_result(self, scene, messages[self.operation])

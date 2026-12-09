@@ -190,7 +190,7 @@ class UVW_OT_capture_edit(bpy.types.Operator):
         if 'uvw_edit_selection' in s:del s['uvw_edit_selection']
         if not rec or context.mode!='EDIT_MESH':
             self.report({'ERROR'},'请先选定候选，再在编辑模式选择面或UV点');return {'CANCELLED'}
-        domain='ISLANDS' if self.whole_islands or s.uvw_edit_action in ('stack','unstack','orient','merge_micro_islands') else s.uvw_edit_domain
+        domain='ISLANDS' if self.whole_islands or s.uvw_edit_action in ('stack','unstack','orient','merge_micro_islands','conform_box','trim_fit') else s.uvw_edit_domain
         selection={};loop_vertices={};captured=False
         try:
             if domain=='LOOPS' and s.tool_settings.use_uv_select_sync:
@@ -268,6 +268,26 @@ class UVW_OT_edit(bpy.types.Operator):
                 action.update(edge_loops=capture['edge_loops'],angle_degrees=s.uvw_direction_angle)
             elif kind=='unstack':action['offset_px']=list(s.uvw_unstack_offset)
             elif kind=='merge_micro_islands':action['threshold_px2']=s.uvw_micro_island_area
+            elif kind=='conform_box':
+                target={'mode':s.uvw_conform_target_mode,'lock_aspect':s.uvw_conform_lock_aspect,'rotation_steps':s.uvw_conform_rotation}
+                if s.uvw_conform_target_mode=='RECT_UV':
+                    target['rect_uv']=list(s.uvw_conform_rect_uv)
+                action.update(
+                    target=target,corners='AUTO',relax_method=s.uvw_conform_relax,
+                    spacing_mode=s.uvw_conform_spacing,pin_mode=s.uvw_conform_pin,
+                    corner_relief=s.uvw_conform_relief,strength=s.uvw_conform_strength,
+                )
+            elif kind=='trim_fit':
+                bid=s.uvw_trim_band_id.strip()
+                if not bid:raise ValueError('请填写目标 Trim 条带标识 (band_id)')
+                action.update(
+                    band_id=bid,corners='AUTO',relax_method=s.uvw_conform_relax,
+                    spacing_mode=s.uvw_conform_spacing,pin_mode=s.uvw_conform_pin,
+                    corner_relief=s.uvw_conform_relief,strength=s.uvw_conform_strength,
+                    rotation_steps=s.uvw_conform_rotation,
+                    preserve_aspect=s.uvw_trim_preserve_aspect,
+                    assign_band=s.uvw_trim_assign_band,
+                )
             elif kind=='stack':
                 draft=capture.get('stack_draft')
                 if not draft or draft['mirrored']!=s.uvw_stack_mirrored:raise ValueError('请按当前镜像设置重新记录移动岛和配对草稿')
@@ -583,7 +603,23 @@ class UVW_OT_settings(bpy.types.Operator):
         try:
             if context.mode!='OBJECT':raise ValueError('请回物体模式更新规则，以完整撤销')
             rec=_record(context);value=_settings(context,rec)
-            if self.change=='MODE':value.update(mode=s.uvw_usage_mode,reference=s.uvw_usage_reference)
+            if self.change=='MODE':
+                value.update(mode=s.uvw_usage_mode,reference=s.uvw_usage_reference)
+                if s.uvw_usage_mode=='TRIM_SHEET':
+                    value['reuse_groups']=[]
+                    if 'trim_sheet' not in value:
+                        value['trim_sheet']={
+                            'orientation':'HORIZONTAL',
+                            'bands':[
+                                {'id':'band_01','range_uv':[0.0,0.25],'repeat_along_band':True,'pad_px':4.0},
+                                {'id':'band_02','range_uv':[0.25,0.5],'repeat_along_band':True,'pad_px':4.0},
+                                {'id':'band_03','range_uv':[0.5,0.75],'repeat_along_band':True,'pad_px':4.0},
+                                {'id':'band_04','range_uv':[0.75,1.0],'repeat_along_band':False,'pad_px':6.0},
+                            ],
+                            'assignments':[],
+                        }
+                else:
+                    value.pop('trim_sheet',None)
             elif self.change=='DEFAULT_DENSITY':
                 value['density'].update(default_px_m=s.uvw_target_density if s.uvw_target_enabled else None,relative_tolerance=s.uvw_density_tolerance/100)
             elif self.change in ('REGION','CLEAR_REGION'):
@@ -726,11 +762,16 @@ class UVW_OT_recipe_file(bpy.types.Operator):
 def _draw_rules(layout,s,rec,q):
     value=rec.get('settings',{});box=layout.box();box.prop(s,'uvw_settings_open',text='布局使用与重点规则（独立于用途配方）')
     if not s.uvw_settings_open:return
-    mode=value.get('mode','EXCLUSIVE');box.label(text='当前生效：'+('平铺重复' if mode=='TILED' else '独占图集'))
+    mode=value.get('mode','EXCLUSIVE');box.label(text='当前生效：'+{'TILED':'平铺重复','TRIM_SHEET':'条带贴图 (Trim Sheet)'}.get(mode,'独占图集'))
     box.label(text='以下为操作参数；点击对应按钮才修改，保留其余规则')
     box.prop(s,'uvw_usage_mode',text='使用方式');box.prop(s,'uvw_usage_reference',text='用途说明')
     box.operator('uvw.settings',text='保存使用方式').change='MODE'
     if mode=='TILED':box.label(text='平铺模式：图边与岛间间距不适用；仍检查岛内折叠')
+    elif mode=='TRIM_SHEET':
+        ts=value.get('trim_sheet',{})
+        box.label(text=f'Trim 条带：{len(ts.get("bands",[]))} 条（{ts.get("orientation","HORIZONTAL")}）；已分配岛：{len(ts.get("assignments",[]))}')
+        for b in ts.get('bands',[])[:8]:
+            box.label(text=f'  {b["id"]}: [{b["range_uv"][0]:g}, {b["range_uv"][1]:g}] 留白 {b.get("pad_px",4.0):g}px')
     else:box.label(text=f'已声明复用组：{len(value.get("reuse_groups",[]))}；不等于独占烘焙许可')
     box.prop(s,'uvw_target_enabled',text='设置默认像素密度')
     row=box.row();row.enabled=s.uvw_target_enabled;row.prop(s,'uvw_target_density',text='默认像素/米')
@@ -949,7 +990,7 @@ def _draw_recipe(l, s, candidates):
             recipebox.label(text='已生效：'+p['name'])
             recipebox.label(text='依据：'+p['reference'])
             recipebox.label(text=f"拉伸 {p['stretch_p95_max']:.4g} / {p['stretch_max']:.4g}；密度 {p['density_relative_max']*100:.4g}%")
-            if current.get('settings',{}).get('mode')=='TILED':recipebox.label(text=f"图边/岛间：不适用（平铺用途）；{b['width']}×{b['height']}")
+            if current.get('settings',{}).get('mode') in ('TILED','TRIM_SHEET'):recipebox.label(text=f"图边/岛间：不适用（{current['settings']['mode']} 用途）；{b['width']}×{b['height']}")
             else:recipebox.label(text=f"图边 {p['border_px_min']:g}px / 岛间 {p['gap_px_min']:g}px；{b['width']}×{b['height']}")
         else:recipebox.label(text='当前候选未绑定用途配方')
         if _recipe_draft_changed(s,current):recipebox.label(text='下方为未生效草稿；点击绑定后才使用',icon='INFO')
@@ -958,7 +999,7 @@ def _draw_recipe(l, s, candidates):
         recipebox.prop(s,'uvw_recipe_density_basis',text='密度验收依据')
         row=recipebox.row();row.prop(s,'uvw_recipe_p95',text='95%上限');row.prop(s,'uvw_recipe_max',text='最大上限')
         recipebox.prop(s,'uvw_recipe_density',text='岛均密度偏差%')
-        row=recipebox.row();row.enabled=current.get('settings',{}).get('mode')!='TILED'
+        row=recipebox.row();row.enabled=current.get('settings',{}).get('mode') not in ('TILED','TRIM_SHEET')
         row.prop(s,'uvw_recipe_border',text='图边像素');row.prop(s,'uvw_recipe_gap',text='岛间像素')
         recipebox.operator('uvw.recipe',text='按填写标准绑定并检查')
         row=recipebox.row();row.operator('uvw.recipe_file',text='导入').direction='IMPORT';row.operator('uvw.recipe_file',text='导出').direction='EXPORT'
@@ -1002,6 +1043,32 @@ def _draw_local_edit(l, context):
         edit.prop(s,'uvw_micro_island_area',text='微岛面积阈值（px²）')
         edit.label(text='在 UV 贴图列表选中尚未采用的候选层')
         edit.label(text='全选面后记录选择；合并并重排，检查通过才写入')
+    elif kind=='conform_box':
+        edit.prop(s,'uvw_conform_target_mode',text='目标框')
+        if s.uvw_conform_target_mode=='RECT_UV':
+            edit.prop(s,'uvw_conform_rect_uv',text='UV框(u0,v0,u1,v1)')
+        edit.prop(s,'uvw_conform_relax',text='内部松弛')
+        edit.prop(s,'uvw_conform_spacing',text='边长分布')
+        edit.prop(s,'uvw_conform_pin',text='边界固定')
+        row=edit.row(align=True)
+        row.prop(s,'uvw_conform_relief',text='角部释压',toggle=True)
+        row.prop(s,'uvw_conform_lock_aspect',text='保持比例',toggle=True)
+        row=edit.row(align=True)
+        row.prop(s,'uvw_conform_rotation',text='旋转90°步')
+        row.prop(s,'uvw_conform_strength',text='贴合强度')
+        edit.label(text='支持三角面/多边面/带孔岛；自动检测4角点，多角请用CLI传显式角点')
+    elif kind=='trim_fit':
+        edit.prop(s,'uvw_trim_band_id',text='条带标识')
+        edit.prop(s,'uvw_conform_relax',text='内部松弛')
+        edit.prop(s,'uvw_conform_spacing',text='边长分布')
+        row=edit.row(align=True)
+        row.prop(s,'uvw_conform_relief',text='角部释压',toggle=True)
+        row.prop(s,'uvw_trim_preserve_aspect',text='保3D长宽比',toggle=True)
+        row=edit.row(align=True)
+        row.prop(s,'uvw_trim_assign_band',text='自动登记归属',toggle=True)
+        row.prop(s,'uvw_conform_rotation',text='旋转90°步')
+        edit.prop(s,'uvw_conform_strength',text='贴合强度')
+        edit.label(text='请先在下方布局规则将使用方式切为 Trim Sheet 并确认条带标识')
     elif kind=='unstack':
         edit.prop(s,'uvw_unstack_offset',text='逐岛分离像素');edit.label(text='完整岛按排序依次乘以位移；更新复用声明')
     if kind in ('relax','unwrap'):edit.label(text='选面或整岛；保持选区和UV岛边界')
@@ -1021,9 +1088,10 @@ def _draw_density(layout, context, has_candidate):
     scene = context.scene
     col = prop_column(layout, align=True)
     col.prop(scene, "uvw_edit_density", text="目标像素/米")
+    col.prop(scene, "uvw_rectify_method", text="拉直算法")
     row = layout.row(align=True)
     row.operator("uvw.artist_layout", text="统一密度").operation = "equalize_td"
-    row.operator("uvw.artist_layout", text="拉直四边面岛").operation = "rectify"
+    row.operator("uvw.artist_layout", text="拉直 UV 岛").operation = "rectify"
     if has_candidate:
         _, edit = section_panel(layout, "UVW_SEC_local", "局部精修", default_closed=True)
         if edit is not None:
@@ -1078,6 +1146,9 @@ def _draw_candidate_report(layout, scene, candidates):
     if metrics.get("udim"):
         tiles = metrics["udim"]["tiles"]
         layout.label(text=f"UDIM 图格 · {len(tiles)}")
+    if metrics.get("trim_sheet"):
+        ts = metrics["trim_sheet"]
+        layout.label(text=f'Trim Sheet · {_label(ts["status"])}（{ts["assignment_count"]} 岛 / {ts["band_count"]} 条带）')
     purpose = metrics.get("purpose_checks", {})
     layout.label(text="用途检查 · " + _label(purpose.get("status", "not_assigned")))
     if purpose.get("violations"):
@@ -1234,7 +1305,20 @@ def register():
         ("FACE_BUDGET", "按面数", "按每格面数上限分配完整 UV 岛"),
     ))
     bpy.types.Scene.uvw_edit_domain=bpy.props.EnumProperty(items=[('ISLANDS','面所在的完整岛','以选择的面定位完整UV岛'),('FACES','仅选中的面','其他面UV保持'),('LOOPS','仅选中的UV点','其他角点保持')])
-    bpy.types.Scene.uvw_edit_action=bpy.props.EnumProperty(items=[(k,label,'') for k,label in [('translate','平移'),('rotate','旋转'),('scale','缩放'),('mirror','镜像'),('align','对齐'),('straighten','拉直边链'),('density','匹配密度'),('pin','固定/释放UV点'),('lock','锁定/释放区域'),('relax','局部放松'),('unwrap','固定边界重展'),('stitch','成对缝合'),('pack','整岛排布'),('sync_pins','同步所选原生固定点'),('split','切分所选面并移动'),('orient','有向边整岛转向'),('stack','显式配对复用'),('unstack','解除复用并分离'),('merge_micro_islands','合并微岛并排布')]])
+    bpy.types.Scene.uvw_edit_action=bpy.props.EnumProperty(items=[(k,label,'') for k,label in [('translate','平移'),('rotate','旋转'),('scale','缩放'),('mirror','镜像'),('align','对齐'),('straighten','拉直边链'),('density','匹配密度'),('pin','固定/释放UV点'),('lock','锁定/释放区域'),('relax','局部放松'),('unwrap','固定边界重展'),('stitch','成对缝合'),('pack','整岛排布'),('sync_pins','同步所选原生固定点'),('split','切分所选面并移动'),('orient','有向边整岛转向'),('stack','显式配对复用'),('unstack','解除复用并分离'),('merge_micro_islands','合并微岛并排布'),('conform_box','框贴合/矩形化'),('trim_fit','贴合 Trim 条带')]])
+    bpy.types.Scene.uvw_rectify_method=bpy.props.EnumProperty(items=[('FOLLOW_ACTIVE_QUADS','四边面跟随','仅限纯四边面 UV 岛'),('CONFORM_BOX','拓扑无关矩形化','支持三角面、多边面与带孔 UV 岛')],default='CONFORM_BOX')
+    bpy.types.Scene.uvw_conform_target_mode=bpy.props.EnumProperty(items=[('BOUNDS','原地包围盒','按当前岛外接框拉直'),('UNIT_TILE','铺满 0-1 图幅','按留白边距铺满 0-1 象限'),('RECT_UV','指定 UV 框','贴合至显式 [u0, v0, u1, v1]')],default='BOUNDS')
+    bpy.types.Scene.uvw_conform_rect_uv=bpy.props.FloatVectorProperty(size=4,default=(0.0,0.0,1.0,1.0))
+    bpy.types.Scene.uvw_conform_relax=bpy.props.EnumProperty(items=[('WARP','变形扩散 (Warp)','保内部倒角比例，含翻转安全回退'),('HARMONIC','余切调和 (Harmonic)','按3D几何权重求解'),('MIN_STRETCH','最小拉伸 (Min Stretch)','隔离副场景钉边保角+去拉伸'),('UNWRAP','保角展开 (Unwrap)','隔离副场景钉边保角展开')],default='WARP')
+    bpy.types.Scene.uvw_conform_spacing=bpy.props.EnumProperty(items=[('LENGTH_3D','按3D边长','按真实三维长度分配边界点'),('LENGTH_UV','按UV边长','按当前UV弧长分配边界点'),('EVEN','均匀分布','沿目标墙面均分')],default='LENGTH_3D')
+    bpy.types.Scene.uvw_conform_pin=bpy.props.EnumProperty(items=[('FULL_BOUNDARY','全边界贴齐','边界所有点贴齐方框'),('CORNERS_ONLY','仅钉选角点','仅固定四个角点')],default='FULL_BOUNDARY')
+    bpy.types.Scene.uvw_conform_relief=bpy.props.BoolProperty(default=True)
+    bpy.types.Scene.uvw_conform_lock_aspect=bpy.props.BoolProperty(default=False)
+    bpy.types.Scene.uvw_conform_rotation=bpy.props.IntProperty(default=0,min=0,max=3)
+    bpy.types.Scene.uvw_conform_strength=bpy.props.FloatProperty(default=1.0,min=0.0,max=1.0,subtype='FACTOR')
+    bpy.types.Scene.uvw_trim_band_id=bpy.props.StringProperty(default='band_01')
+    bpy.types.Scene.uvw_trim_preserve_aspect=bpy.props.BoolProperty(default=True)
+    bpy.types.Scene.uvw_trim_assign_band=bpy.props.BoolProperty(default=True)
     bpy.types.Scene.uvw_edit_delta=bpy.props.FloatVectorProperty(size=2,default=(0,0))
     bpy.types.Scene.uvw_edit_angle=bpy.props.FloatProperty(default=90)
     bpy.types.Scene.uvw_edit_scale=bpy.props.FloatVectorProperty(size=2,default=(1,1),min=0.000001)
@@ -1266,7 +1350,7 @@ def register():
     bpy.types.Scene.uvw_recipe_border=bpy.props.FloatProperty(default=8,min=0)
     bpy.types.Scene.uvw_recipe_gap=bpy.props.FloatProperty(default=16,min=0)
     bpy.types.Scene.uvw_settings_open=bpy.props.BoolProperty(default=False)
-    bpy.types.Scene.uvw_usage_mode=bpy.props.EnumProperty(items=[('EXCLUSIVE','独占图集','未声明的跨岛重叠仍失败'),('TILED','平铺重复','明确重复用途，图边和岛间间距不适用')])
+    bpy.types.Scene.uvw_usage_mode=bpy.props.EnumProperty(items=[('EXCLUSIVE','独占图集','未声明的跨岛重叠仍失败'),('TILED','平铺重复','明确重复用途，图边和岛间间距不适用'),('TRIM_SHEET','条带贴图 (Trim Sheet)','显式声明条带区间与留白，允许合法跨带复用并拦截越界串色')])
     bpy.types.Scene.uvw_usage_reference=bpy.props.StringProperty(default='Explicit exclusive UV workflow')
     bpy.types.Scene.uvw_target_enabled=bpy.props.BoolProperty(default=False)
     bpy.types.Scene.uvw_target_density=bpy.props.FloatProperty(default=256,min=.000001)
@@ -1313,6 +1397,10 @@ def unregister():
                  'uvw_target_density','uvw_region_density','uvw_density_tolerance','uvw_direction_angle','uvw_direction_tolerance',
                  'uvw_stack_mirrored','uvw_stack_group','uvw_unstack_offset','uvw_micro_island_area',
                  'uvw_transfer_open','uvw_transfer_mode','uvw_transfer_candidate','uvw_transfer_width','uvw_transfer_height',
-                 'uvw_transfer_distance','uvw_transfer_normal','uvw_transfer_uv_tolerance','uvw_transfer_budget'):
+                 'uvw_transfer_distance','uvw_transfer_normal','uvw_transfer_uv_tolerance','uvw_transfer_budget',
+                 'uvw_rectify_method','uvw_conform_target_mode','uvw_conform_rect_uv','uvw_conform_relax',
+                 'uvw_conform_spacing','uvw_conform_pin','uvw_conform_relief','uvw_conform_lock_aspect',
+                 'uvw_conform_rotation','uvw_conform_strength','uvw_trim_band_id','uvw_trim_preserve_aspect',
+                 'uvw_trim_assign_band'):
         if hasattr(bpy.types.Scene,name):delattr(bpy.types.Scene,name)
     for c in reversed(CLASSES):bpy.utils.unregister_class(c)

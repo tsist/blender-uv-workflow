@@ -369,9 +369,13 @@ def _quality(objects,layer,v,cs,unit,progress,recipe=None,settings=None):
                         'basis':'explicit_purpose_policy' if recipe else 'legacy_candidate_defaults',
                         'density_basis':policy.get('density_basis') or ('configured_island_targets' if 'configured' in q['density'] else 'manifest_target' if 'density_px_m' in v else 'island_area_reference')}
     for name,actual,limit in [('boundary',q['boundary_margin_px'],border),('gap',q['gap']['min_px'],gap)]:
-        if settings and settings['mode']=='TILED':continue
+        if settings and settings['mode'] in ('TILED','TRIM_SHEET'):continue
         if actual is not None and actual+.001<limit:q['recipe_checks']['violations'].append(name)
-    if density is not None and density>density_limit:q['recipe_checks']['violations'].append('density')
+    trim_unconstrained_density=(
+        settings and settings['mode']=='TRIM_SHEET' and not recipe
+        and 'configured' not in q['density'] and 'density_px_m' not in v
+    )
+    if density is not None and density>density_limit and not trim_unconstrained_density:q['recipe_checks']['violations'].append('density')
     if not density_complete and q['status']!='fail':q['status']='unknown'
     if q['recipe_checks']['violations']:q['status']='fail'
     q['visual']='not_reviewed';q['purpose_stretch_threshold']='not_assigned'

@@ -14,7 +14,7 @@ def write_zip(path, entries):
     with zipfile.ZipFile(path, 'x', compression=zipfile.ZIP_DEFLATED,
                          compresslevel=9) as archive:
         for name, source in sorted(entries):
-            info = zipfile.ZipInfo(name, date_time=(2026, 11, 17, 0, 0, 0))
+            info = zipfile.ZipInfo(name, date_time=(2026, 12, 9, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.create_system = 3
             info.external_attr = 0o100644 << 16
@@ -31,7 +31,7 @@ def main():
     extension = [(p.relative_to(ADDON).as_posix(), p) for p in sorted(ADDON.rglob('*'))
                  if p.is_file() and '__pycache__' not in p.parts and (p.suffix in {'.py', '.png'} or p.name in
                     {'blender_manifest.toml', 'LICENSE', 'NOTICE.md'})]
-    assert len(extension) == 59, 'Review changed production member set before publishing'
+    assert len(extension) == 60, 'Review changed production member set before publishing'
     assert {'LICENSE', 'NOTICE.md', '__init__.py', 'blender_manifest.toml'} <= {
         name for name, _ in extension}
     skill = [(p.relative_to(ROOT).as_posix(), p)
@@ -45,7 +45,7 @@ def main():
         assert source.is_file(), source
     args.output.mkdir(parents=True, exist_ok=False)
     outputs = [(f'uv-workflow-{version}.zip', extension),
-               ('blender-uv-skill-20261117.zip', skill)]
+               ('blender-uv-skill-20261209.zip', skill)]
     checksums = []
     for filename, entries in outputs:
         path = args.output / filename

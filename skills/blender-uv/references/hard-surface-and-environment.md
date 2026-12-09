@@ -32,7 +32,8 @@
 2. **模块件守住节距与拼缝相位**：
    - 按模块尺寸节距、枢轴与接触面对齐物理密度和纹理相位，把相邻墙块、转角、门窗拼在一起做组合检查，确认砖缝与木纹跨块连续。
 3. **固定 Trim Sheet 贴合条带边界**：
-   - 先确定 Trim 图的横向/纵向条带边界、允许重复的轴与真实世界宽度，再把倒角条、窗框、压条对齐到对应条带；这类岛保持位置与方向固定，跳过自由旋转重排。
+   - 先用 `operation="settings"` 将候选设为 `mode: "TRIM_SHEET"`，显式声明 `orientation`（`HORIZONTAL`/`VERTICAL`）与互不重叠的 `bands`（`id`、`range_uv`、`repeat_along_band`、`pad_px`、可选 `world_width_m`）。
+   - 对倒角条、窗框、压条直接运行 `edit` 的 `trim_fit`（指定 `band_id`，开启 `corner_relief: true` 与 `preserve_aspect: true`），一步完成非四边面拉直、按 3D 比例沿重复轴平铺以及归属登记；`metrics` 会自动校验跨条带防串色留白与零岛内折叠，同时禁止误跑独占 `pack`。
 4. **静态光照用专用 UV2**：
    - 当颜色层采用平铺、Trim 或复用叠岛时，运行 `uv.run` 的 `operation="lightmap"` 生成非渲染层 `UVMap_Lightmap`，确保零重叠、落在 `[0, 1]` 内并留够边距，同时保持原主渲染层不变。
 5. **保护既有共享图集与重复底材**：
