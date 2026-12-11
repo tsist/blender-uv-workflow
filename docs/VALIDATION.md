@@ -4,7 +4,9 @@
 
 0.8.8 在独立配置验证 Windows / Blender 5.2.1 LTS（`9e2066aef7ef`）与 5.3.0（`02f0899d78e3`）。从 ZIP 安装启用，对启动场景立方体执行 SMART 展开和重新检查，逐值核对原 UV，然后保存候选并在另一 Blender 进程重新验证。
 
-两版运行 `tools/uv_workflow_addon/tests/blender_pack_margin_regression.py` 的七个现有夹具。测试核对像素边距、正方与长方布局、锁定岛、密度保持和部分选择。部分选择夹具保留预期重叠并要求报告指出重叠。用 Blender 的 `--background --factory-startup --disable-autoexec --python-exit-code 23 --python` 指定该脚本即可复跑。
+两版运行 `tests/blender_pack_margin_regression.py` 的七个现有夹具。测试核对像素边距、正方与长方布局、锁定岛、密度保持和部分选择。部分选择夹具保留预期重叠并要求报告指出重叠。用 Blender 的 `--background --factory-startup --disable-autoexec --python-exit-code 23 --python` 指定该脚本即可复跑。
+
+Linux Blender 5.3.0（`02f0899d78e3`）上，开启缩放的正方形手动打包在这组夹具上曾卡在原生 CONCAVE 算子中。该分支针对这一操作采用 AABB。七个夹具均完成了原有的独立间距和保护断言，包含锁定岛、固定密度和部分选择。
 
 下表记录 0.8.7 在 5.2.1 LTS 的既有验证。
 
@@ -32,7 +34,7 @@ python -B -m unittest discover -s tools/uv_workflow_addon/tests -p "test_*.py"
 独立 Blender 的打包间距回归使用程序生成的小型网格，不使用商业资产：
 
 ```text
-blender --background --factory-startup --python tools/uv_workflow_addon/tests/blender_pack_margin_regression.py -- <新的结果JSON绝对路径>
+blender --background --factory-startup --python tests/blender_pack_margin_regression.py -- <新的结果JSON绝对路径>
 ```
 
 `tests/blender_uv_report_types.py` 保留 0.8.7 的原运行测试入口。它需要实际 `uv.inspect` 磁盘回执与对应工程（`--inputs`、`--out`、`--phase after`），不是免输入的独立测试。输入 JSON 包含 `small_exact`、`exclusive`、`bevel_unknown` 三个回执路径，分别覆盖显式候选复用、独占布局和未决最终表面；具体约束以脚本为准。先由匹配的完整 CLI 在自己的测试工程生成回执，不使用伪造报告替代源绑定；本仓库不附带原测试工程或私有回执。

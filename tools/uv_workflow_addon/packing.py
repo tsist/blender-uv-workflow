@@ -1,4 +1,6 @@
 """Joint native packing on disposable copies; full-candidate review stays external."""
+import sys
+
 import bpy
 import bmesh
 import numpy as np
@@ -123,10 +125,14 @@ def pack(objects, layer, old_uv_by_name, faces_by_name, constraints_by_name,
                 bm.uv_select_flush_mode(flush_down=False);bmesh.update_edit_mesh(m)
                 if {i for i,l in indexed if l.uv_select_vert}!=selection[n]:
                     fail('Native pack selection differs from planned corners','VALIDATION_FAILED')
+            # Linux 5.3.0 can stall in CONCAVE/FRACTION while fitting islands to the tile.
+            shape = 'CONCAVE'
+            if action['scale'] and sys.platform == 'linux' and bpy.app.version == (5, 3, 0):
+                shape = 'AABB'
             with uv_area():
                 result=bpy.ops.uv.pack_islands(udim_source='CLOSEST_UDIM',rotate=action['rotate'],
                     scale=action['scale'],margin_method='FRACTION',margin=core.native_pack_margin(margin_px,span,any(locked.values())),
-                    shape_method='CONCAVE',pin=True,pin_method='LOCKED')
+                    shape_method=shape,pin=True,pin_method='LOCKED')
             if result!={'FINISHED'}:fail('Native pack did not finish: '+str(result),'VALIDATION_FAILED')
         finally:
             if bpy.context.object and bpy.context.object.mode!='OBJECT':bpy.ops.object.mode_set(mode='OBJECT')
