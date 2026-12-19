@@ -23,6 +23,23 @@ Linux Blender 5.3.0（`02f0899d78e3`）上，开启缩放的正方形手动打�
 
 这些是发布者在原环境的有限运行结果；原始界面截图、报告、工程与审计未上传。本文件不是对这些私有证据的公开可重复性承诺。技能中的旧失败案例保留为历史，不应读作当前版本的新失败。
 
+## 0.9.0：Linux 矩形与 Trim 条带另存
+
+在 Linux x86-64、Blender 5.3.0 构建 `02f0899d78e3`，从原仓库打包并在独立
+偏好配置中安装启用扩展。用公共 `bpy.ops.uvw` 操作复制现有 UV、在编辑模式选岛，
+再分别执行 `conform_box`（指定 UV 矩形）与 `trim_fit`（水平带，4 像素留白）。
+两份候选通过各自的数值检查并另存。分别在两个新 Blender 进程打开，逐角点核对目标
+范围与绕序、未选岛、原 UV 层与固定点、渲染 UV 和几何不变。条带分配随候选重开；
+未声明 TRIM_SHEET 时拒绝操作，候选 UV 不动。程序核对源文件及冷读候选的 SHA-256。
+
+```sh
+python3 -B tests/blender_linux_saved_edits.py --blender /absolute/path/to/blender \
+  --output /absolute/path/to/new-evidence-directory
+```
+
+本回归覆盖所测两项已安装扩展的公开操作及文件交接；不新增或认证共享
+`blenderctl uv run` 的 Linux 保存路由，也不认证所有复杂网格或界面事件。
+
 ## 仓库可运行的检查
 
 使用带 NumPy 的 Python（例如 Blender 随附 Python），在仓库根运行：
